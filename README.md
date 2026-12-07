@@ -1,45 +1,105 @@
-English | [简体中文](README.zh.md)
+# LocalMovies · 本地视频播放器
 
-# 101Movies
+一个只读取电脑本地视频的轻量播放器。由 101Movies 改造而来，已移除 TMDB、VOD、HLS、弹幕、同步等所有联网功能；运行时只访问 `127.0.0.1:3000`。
 
-Lightweight movie and TV browser with an HLS player built in Vanilla TypeScript and CSS, no UI frameworks. Works on phones, desktops, and older Smart TV browsers.
+## 功能
 
-![101Movies Preview](docs/preview.png)
+- **本地目录扫描**：递归扫描指定目录，自动索引视频文件；目录变更时增量更新
+- **本地播放**：HTTP Range 流式读取，支持拖动进度条、全屏、音量、倍速；读取块 1MB、`preload="auto"`
+- **视频缩略图**：用 ffmpeg 抽取第 3 秒画面，960px 宽 JPEG 并缓存；失败时回退到图标
+- **继续观看**：记录播放进度，首页显示续播卡片；播放结束自动清除记录
+- **播放偏好**：音量、静音、倍速会保存并在下次打开视频时恢复
+- **上下集切换**：按文件名自然排序定位同目录视频，支持按钮和快捷键
+- **文件信息**：通过 ffprobe 显示分辨率、视频/音频编码、码率、时长和文件大小
+- **本地搜索**：按文件名或路径搜索，多关键词空格分隔
+- **界面**：视频列表左上角起排，宽屏每行约 6 个，分页固定在底部居中
 
-## What it does
+## 环境要求
 
-* Browse trending titles, yearly rankings, and search via TMDB
-* Play HLS streams with keyboard and TV remote navigation (Samsung Tizen 4.0 / Chromium 56 compatible)
-* Strips spliced video ads directly out of HLS streams (the filter is kept private so upstream sources do not patch around it, and it works on our demo website)
-* Sync watch history and saved lists across devices with a temporary 4 digit code, no account needed
-* Optional fullscreen AI upscaling on desktop (WebGPU / WebGL2)
-* No popups, no analytics, no tracking
+- Node.js 20+
+- ffmpeg / ffprobe：用于生成缩略图和读取媒体信息，可选但推荐
+  - 不在 `PATH` 中时，可通过环境变量指定：`FFMPEG_PATH`、`FFPROBE_PATH`
+  - Windows PowerShell 示例：`$env:FFMPEG_PATH = "D:\ytdlp\ffmpeg.exe"`
+- 浏览器：推荐 Chrome / Edge。MP4（H.264 + AAC）兼容性最好；MKV / AVI 中的 H.265、AC3、DTS 等编码能否播放取决于浏览器解码能力，当前版本不包含转码功能
 
-![101Movies Social Preview](public/og-image.png)
-
-## Run locally
-
-Requires Node.js 20+ and a free [TMDB API key](https://www.themoviedb.org/settings/api).
+## 快速开始
 
 ```bash
 npm install
-```
-
-Add a `.env` file with your own TMDB key and VOD source JSON:
-
-```env
-TMDB_API_KEY=your_tmdb_api_key
-VOD_SITES_JSON='[{"id":"example","name":"Server 1","api":"https://example.com/api.php/provide/vod","enabled":true,"tier":3}]'
-```
-
-```bash
 npm run dev
 ```
 
-## Disclaimer
+打开 <http://localhost:3000>。
 
-This repository contains only the frontend interface and metadata or playback utilities. It does not host, store, or bundle any video files or third party streaming sources. You must provide your own API keys and endpoints to self host.
+生产模式：
 
-## License
+```bash
+npm run build:server
+NODE_ENV=production npm start
+```
 
-[MIT](LICENSE)
+Windows PowerShell：
+
+```powershell
+npm run build:server
+$env:NODE_ENV = "production"
+npm start
+```
+
+## 设置视频目录
+
+有三种方式，优先级从高到低：
+
+1. 页面右上角点击「视频目录」选择文件夹
+2. 设置环境变量 `LOCAL_VIDEO_DIR`
+3. 修改 `.local/video-dir.json`
+
+默认目录查找顺序：`LOCAL_VIDEO_DIR` → `~/Videos` → `./local-videos`。
+
+目录变更会通过 `fs.watch` 自动刷新索引。`.local/` 下保存运行时配置与缩略图缓存，不需要提交。
+
+## 播放器快捷键
+
+| 按键 | 功能 |
+|---|---|
+| `Space` / `K` | 播放 / 暂停 |
+| `←` / `J` | 快退 5 秒 |
+| `→` / `L` | 快进 5 秒 |
+| `PageUp` / `P` | 上一集 |
+| `PageDown` / `N` | 下一集 |
+| `F` | 全屏 / 退出全屏 |
+| `Esc` | 返回列表 |
+
+## 本地接口
+
+| 接口 | 说明 |
+|---|---|
+| `GET/POST /api/local/config` | 读取 / 设置视频目录 |
+| `GET /api/local/videos` | 视频列表，支持 `q`、`dir`、`page`、`pageSize` |
+| `GET /api/local/siblings` | 同目录完整视频列表，用于上下集切换 |
+| `GET /api/local/media-info` | ffprobe 读取的媒体信息 |
+| `GET/HEAD /api/local/stream` | 视频流，支持 Range、ETag、304 |
+| `GET /api/local/thumb` | 缓存的视频缩略图 |
+
+## 项目结构
+
+```text
+server.ts                         Express 入口，仅注册本地接口
+src/server/localVideoService.ts   扫描索引、流媒体、缩略图、媒体信息
+src/pages/LocalBrowse.ts          本地视频列表与继续观看
+src/pages/Search.ts               本地文件名 / 路径搜索
+src/pages/LocalPlayer.ts          播放器、进度、偏好、上下集
+src/localApi.ts                   前端本地 API 封装
+src/localPlayback.ts              播放进度与偏好存储
+.local/                           运行时配置与缩略图缓存
+```
+
+## 说明
+
+- 应用不上传、不复制视频文件，只读取本地目录并通过本机 HTTP 流式传输
+- 服务只监听 `127.0.0.1`，无需账号，无外部网络请求、统计或追踪
+- 该文件已不包含任何 TMDB / VOD / 远程同步配置
+
+## 许可
+
+沿用上游项目的 [MIT License](LICENSE)。
