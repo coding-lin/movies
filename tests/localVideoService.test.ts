@@ -57,9 +57,14 @@ test("resolveLocalVideoPath refuses every escape shape", () => {
     "a//b.mp4",
     "",
     "a/b.mp4\0.txt",
+    // Absolute paths must be refused whatever OS the server runs on, so the
+    // Windows-only shapes are asserted here instead of being skipped on CI.
     "/etc/passwd",
     "C:/Windows/win.ini",
+    "c:/windows/win.ini",
+    "C:\\Windows\\win.ini",
     "\\\\server\\share\\a.mp4",
+    "//server/share/a.mp4",
   ];
   for (const candidate of hostile) {
     assert.equal(

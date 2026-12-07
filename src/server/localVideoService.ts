@@ -668,7 +668,16 @@ export function resolveLocalVideoPath(
   const normalized = relPath.replace(/\\/g, "/");
   const segments = normalized.split("/");
   if (segments.some((seg) => seg === ".." || seg === "." || !seg)) return null;
-  if (path.isAbsolute(normalized)) return null;
+  // Absolute in either platform's syntax, checked without trusting the host OS:
+  // "C:/x" is only absolute on Windows, so relying on path.isAbsolute alone would
+  // let the same input through when the server runs on Linux or macOS.
+  if (
+    path.isAbsolute(normalized) ||
+    normalized.startsWith("//") ||
+    /^[A-Za-z]:\//.test(normalized)
+  ) {
+    return null;
+  }
   const root = path.resolve(rootPath ?? getVideoRoot());
   const abs = path.resolve(root, ...segments);
   if (abs !== root && !abs.startsWith(root + path.sep)) return null;
