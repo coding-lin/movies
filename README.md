@@ -35,16 +35,18 @@ npm run dev
 
 ```bash
 npm run build:server
-NODE_ENV=production npm start
-```
-
-Windows PowerShell：
-
-```powershell
-npm run build:server
-$env:NODE_ENV = "production"
 npm start
 ```
+
+`npm start` 直接按生产方式运行（不加载 Vite 中间件）；只有 `npm run dev` 才走开发模式。
+
+## 测试
+
+```bash
+npm test
+```
+
+使用 `node:test`，覆盖路径穿越、Range 解析、分页夹取、搜索匹配、缩略图取帧位置与本机访问守卫。
 
 ## 设置视频目录
 
@@ -81,16 +83,28 @@ npm start
 | `GET/HEAD /api/local/stream` | 视频流，支持 Range、ETag、304 |
 | `GET /api/local/thumb` | 缓存的视频缩略图 |
 
+## 访问限制
+
+服务只监听 `127.0.0.1`，但这并不足以挡住浏览器：DNS rebinding 可以让任意网站在浏览器里以「同源」的身份访问本机服务。因此所有请求都会在进入路由前校验：
+
+- `Host` 必须是 `localhost` / `127.0.0.1` / `[::1]`，且端口为 3000
+- 若带 `Origin`，必须是应用自身的源（含端口）；`null` 源一律拒绝
+- `Sec-Fetch-Site: cross-site` 一律拒绝
+
+不满足时返回 403，接口与视频字节都不会下发。这也意味着：不要用端口转发、内网穿透或反向代理暴露这个服务——它按「只给本机用」设计。
+
 ## 项目结构
 
 ```text
 server.ts                         Express 入口，仅注册本地接口
+src/server/localGuard.ts          Host / Origin 守卫，拦截 DNS rebinding 与跨站请求
 src/server/localVideoService.ts   扫描索引、流媒体、缩略图、媒体信息
 src/pages/LocalBrowse.ts          本地视频列表与继续观看
 src/pages/Search.ts               本地文件名 / 路径搜索
 src/pages/LocalPlayer.ts          播放器、进度、偏好、上下集
 src/localApi.ts                   前端本地 API 封装
 src/localPlayback.ts              播放进度与偏好存储
+tests/                            node:test 单元测试
 .local/                           运行时配置与缩略图缓存
 ```
 

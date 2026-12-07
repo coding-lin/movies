@@ -401,7 +401,8 @@ function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 
-function matchesQuery(item: LocalVideoItem, query: string): boolean {
+/** Every whitespace-separated token must appear in the path or the file name. */
+export function matchesQuery(item: LocalVideoItem, query: string): boolean {
   if (!query) return true;
   const haystack = `${item.path} ${item.name}`.toLowerCase();
   return query
@@ -409,6 +410,33 @@ function matchesQuery(item: LocalVideoItem, query: string): boolean {
     .split(/\s+/)
     .filter(Boolean)
     .every((token) => haystack.includes(token));
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+/**
+ * Clamps page size to 1..200 and page to a legal index, so an absurd query string
+ * can neither ask for the whole library in one response nor land past the end.
+ */
+export function paginate<T>(items: T[], page: number, pageSize: number): Page<T> {
+  const size = Math.max(1, Math.min(200, Math.trunc(pageSize) || 24));
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  const safePage = Math.max(0, Math.min(totalPages - 1, Math.trunc(page) || 0));
+  const start = safePage * size;
+  return {
+    items: items.slice(start, start + size),
+    total,
+    page: safePage,
+    pageSize: size,
+    totalPages,
+  };
 }
 
 export async function listLocalVideos(options: {
@@ -439,16 +467,14 @@ export async function listLocalVideos(options: {
       return itemDir === dir;
     });
   }
-  const pageSize = Math.max(1, Math.min(200, options.pageSize || 24));
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const page = Math.max(0, Math.min(totalPages - 1, options.page || 0));
+  const page = paginate(filtered, options.page || 0, options.pageSize || 24);
   return {
     root: getVideoRoot(),
-    items: filtered.slice(page * pageSize, (page + 1) * pageSize),
-    total: filtered.length,
-    page,
-    pageSize,
-    totalPages,
+    items: page.items,
+    total: page.total,
+    page: page.page,
+    pageSize: page.pageSize,
+    totalPages: page.totalPages,
     truncated: indexTruncated,
     limit: MAX_FILES,
   };
@@ -598,13 +624,21 @@ export async function serveLocalMediaInfo(
   res.json(info);
 }
 
-export function resolveLocalVideoPath(relPath: string): string | null {
+/**
+ * Resolves a client-supplied relative path inside the media root, or null when it
+ * could escape it. `rootPath` exists so tests can exercise the traversal rules
+ * without touching the real library.
+ */
+export function resolveLocalVideoPath(
+  relPath: string,
+  rootPath?: string
+): string | null {
   if (!relPath || relPath.includes("\0")) return null;
   const normalized = relPath.replace(/\\/g, "/");
   const segments = normalized.split("/");
   if (segments.some((seg) => seg === ".." || seg === "." || !seg)) return null;
   if (path.isAbsolute(normalized)) return null;
-  const root = path.resolve(getVideoRoot());
+  const root = path.resolve(rootPath ?? getVideoRoot());
   const abs = path.resolve(root, ...segments);
   if (abs !== root && !abs.startsWith(root + path.sep)) return null;
   return abs;
@@ -676,6 +710,45 @@ function pipeWithRelease(
     res.destroy();
   });
   stream.pipe(res);
+}
+
+export type RangeResult =
+  | { kind: "none" }
+  | { kind: "unsatisfiable" }
+  | { kind: "partial"; start: number; end: number };
+
+/**
+ * Parses a single-range byte request. Multi-range and malformed headers are
+ * "unsatisfiable" rather than errors so the caller can answer 416 uniformly.
+ * Suffix ranges ("bytes=-500") are clamped to the file size, and an end past EOF
+ * is clamped too — players routinely over-ask on the last chunk.
+ */
+export function parseRangeHeader(
+  header: string | undefined | null,
+  size: number
+): RangeResult {
+  if (!header) return { kind: "none" };
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (match[1] === "" && match[2] === "")) {
+    return { kind: "unsatisfiable" };
+  }
+  if (match[1] === "") {
+    const suffix = Math.min(size, parseInt(match[2], 10));
+    if (!Number.isFinite(suffix) || suffix <= 0) return { kind: "unsatisfiable" };
+    return { kind: "partial", start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = parseInt(match[1], 10);
+  let end = match[2] ? parseInt(match[2], 10) : size - 1;
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    start > end ||
+    start >= size
+  ) {
+    return { kind: "unsatisfiable" };
+  }
+  end = Math.min(end, size - 1);
+  return { kind: "partial", start, end };
 }
 
 /** HEAD response with the same validators as the stream endpoint. */
@@ -751,48 +824,22 @@ export async function serveLocalVideo(
   res.setHeader("ETag", etag);
   res.setHeader("Last-Modified", lastModified);
 
-  const rangeHeader = req.get("range");
-  if (!rangeHeader && isNotModified(req, etag, lastModified, mtimeMs)) {
+  const range = parseRangeHeader(req.get("range"), size);
+  if (range.kind === "none" && isNotModified(req, etag, lastModified, mtimeMs)) {
     release();
     res.status(304).end();
     return;
   }
 
-  if (rangeHeader) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
-    if (!match) {
-      res.setHeader("Content-Range", `bytes */${size}`);
-      release();
-      res.status(416).end();
-      return;
-    }
-    let start: number;
-    let end: number;
-    if (match[1] === "" && match[2] !== "") {
-      const suffix = Math.min(size, parseInt(match[2], 10));
-      if (!Number.isFinite(suffix) || suffix <= 0) {
-        release();
-        res.status(416).end();
-        return;
-      }
-      start = Math.max(0, size - suffix);
-      end = size - 1;
-    } else {
-      start = parseInt(match[1] || "0", 10);
-      end = match[2] ? parseInt(match[2], 10) : size - 1;
-      if (
-        !Number.isFinite(start) ||
-        !Number.isFinite(end) ||
-        start > end ||
-        start >= size
-      ) {
-        res.setHeader("Content-Range", `bytes */${size}`);
-        release();
-        res.status(416).end();
-        return;
-      }
-      end = Math.min(end, size - 1);
-    }
+  if (range.kind === "unsatisfiable") {
+    res.setHeader("Content-Range", `bytes */${size}`);
+    release();
+    res.status(416).end();
+    return;
+  }
+
+  if (range.kind === "partial") {
+    const { start, end } = range;
     res.status(206);
     res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
     res.setHeader("Content-Length", String(end - start + 1));
@@ -855,7 +902,7 @@ function probeDurationSec(abs: string): Promise<number | null> {
  * Title cards, black fades and "episode 01" cards all sit in the first seconds, so sampling a
  * fixed offset advertises the wrong frame. Sample ~10% in (capped) and walk backwards as fallback.
  */
-function thumbnailOffsets(durationSec: number | null): string[] {
+export function thumbnailOffsets(durationSec: number | null): string[] {
   const wanted: number[] = [];
   if (durationSec && durationSec > 0) {
     wanted.push(Math.min(Math.max(durationSec * 0.1, 2), 90));

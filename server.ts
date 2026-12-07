@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import path from "node:path";
+import { createLocalOnlyGuard } from "./src/server/localGuard";
 import {
   getVideoRoot,
   headLocalVideo,
@@ -29,6 +30,8 @@ async function startServer() {
   const PORT = 3000;
 
   app.disable("x-powered-by");
+  // Runs before every route so a rebound page cannot read the shell or the media.
+  app.use(createLocalOnlyGuard(PORT));
   app.use(express.json());
 
   app.get("/api/local/config", (_req, res) => {

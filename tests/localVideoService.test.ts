@@ -1,0 +1,224 @@
+import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  matchesQuery,
+  paginate,
+  parseRangeHeader,
+  resolveLocalVideoPath,
+  thumbnailOffsets,
+  type LocalVideoItem,
+} from "../src/server/localVideoService";
+
+const ROOT = path.resolve(os.tmpdir(), "movies-test-root");
+
+function item(relPath: string): LocalVideoItem {
+  return {
+    id: relPath,
+    path: relPath,
+    name: relPath.slice(relPath.lastIndexOf("/") + 1),
+    ext: "mp4",
+    size: 1,
+    mtime: 0,
+  };
+}
+
+test("resolveLocalVideoPath maps plain relative paths into the root", () => {
+  assert.equal(
+    resolveLocalVideoPath("a/b.mp4", ROOT),
+    path.join(ROOT, "a", "b.mp4")
+  );
+  assert.equal(
+    resolveLocalVideoPath("a\\b.mp4", ROOT),
+    path.join(ROOT, "a", "b.mp4")
+  );
+  assert.equal(
+    resolveLocalVideoPath("动画/001 话.mp4", ROOT),
+    path.join(ROOT, "动画", "001 话.mp4")
+  );
+  assert.equal(
+    resolveLocalVideoPath("a/b/c/d.mkv", ROOT),
+    path.join(ROOT, "a", "b", "c", "d.mkv")
+  );
+});
+
+test("resolveLocalVideoPath refuses every escape shape", () => {
+  const hostile = [
+    "../a.mp4",
+    "a/../../b.mp4",
+    "../../../../etc/passwd",
+    "..\\a.mp4",
+    "a\\..\\..\\b.mp4",
+    "./a.mp4",
+    "a/./b.mp4",
+    "a//b.mp4",
+    "",
+    "a/b.mp4\0.txt",
+    "/etc/passwd",
+    "C:/Windows/win.ini",
+    "\\\\server\\share\\a.mp4",
+  ];
+  for (const candidate of hostile) {
+    assert.equal(
+      resolveLocalVideoPath(candidate, ROOT),
+      null,
+      `expected null for ${JSON.stringify(candidate)}`
+    );
+  }
+});
+
+test("parseRangeHeader treats a missing or empty header as a plain request", () => {
+  assert.deepEqual(parseRangeHeader(undefined, 1000), { kind: "none" });
+  assert.deepEqual(parseRangeHeader(null, 1000), { kind: "none" });
+  assert.deepEqual(parseRangeHeader("", 1000), { kind: "none" });
+});
+
+test("parseRangeHeader resolves normal, open-ended and suffix ranges", () => {
+  assert.deepEqual(parseRangeHeader("bytes=0-99", 1000), {
+    kind: "partial",
+    start: 0,
+    end: 99,
+  });
+  assert.deepEqual(parseRangeHeader("bytes=100-", 1000), {
+    kind: "partial",
+    start: 100,
+    end: 999,
+  });
+  assert.deepEqual(parseRangeHeader("bytes=0-", 1000), {
+    kind: "partial",
+    start: 0,
+    end: 999,
+  });
+  assert.deepEqual(parseRangeHeader("bytes=-100", 1000), {
+    kind: "partial",
+    start: 900,
+    end: 999,
+  });
+  // Whitespace from a sloppy client is tolerated.
+  assert.deepEqual(parseRangeHeader("  bytes=0-9  ", 1000), {
+    kind: "partial",
+    start: 0,
+    end: 9,
+  });
+});
+
+test("parseRangeHeader clamps instead of over-reading the file", () => {
+  // Suffix longer than the file: whole file.
+  assert.deepEqual(parseRangeHeader("bytes=-5000", 1000), {
+    kind: "partial",
+    start: 0,
+    end: 999,
+  });
+  // Players routinely ask for more than is left on the last chunk.
+  assert.deepEqual(parseRangeHeader("bytes=0-5000", 1000), {
+    kind: "partial",
+    start: 0,
+    end: 999,
+  });
+  assert.deepEqual(parseRangeHeader("bytes=900-2000", 1000), {
+    kind: "partial",
+    start: 900,
+    end: 999,
+  });
+});
+
+test("parseRangeHeader reports unsatisfiable requests", () => {
+  const unsatisfiable = [
+    "bytes=1000-",
+    "bytes=1000-2000",
+    "bytes=500-100",
+    "bytes=abc",
+    "bytes=0-99,200-299",
+    "bytes=-",
+    "bytes=-0",
+    "bytes=",
+    "items=0-99",
+  ];
+  for (const header of unsatisfiable) {
+    assert.deepEqual(
+      parseRangeHeader(header, 1000),
+      { kind: "unsatisfiable" },
+      `expected unsatisfiable for ${JSON.stringify(header)}`
+    );
+  }
+  // An empty file cannot satisfy any range.
+  assert.deepEqual(parseRangeHeader("bytes=0-", 0), { kind: "unsatisfiable" });
+});
+
+test("paginate keeps pages inside the data set", () => {
+  const items = Array.from({ length: 50 }, (_, i) => i);
+
+  const first = paginate(items, 0, 10);
+  assert.equal(first.items.length, 10);
+  assert.equal(first.items[0], 0);
+  assert.equal(first.total, 50);
+  assert.equal(first.totalPages, 5);
+  assert.equal(first.page, 0);
+
+  const last = paginate(items, 4, 10);
+  assert.equal(last.items[0], 40);
+  assert.equal(last.page, 4);
+
+  // Past the end clamps to the last page rather than returning nothing.
+  const beyond = paginate(items, 99, 10);
+  assert.equal(beyond.page, 4);
+  assert.equal(beyond.items[0], 40);
+
+  // Negative and fractional pages clamp to the first.
+  assert.equal(paginate(items, -3, 10).page, 0);
+  assert.equal(paginate(items, 1.7, 10).page, 1);
+});
+
+test("paginate clamps pageSize to 1..200", () => {
+  const items = Array.from({ length: 500 }, (_, i) => i);
+  const big = paginate(items, 0, 1000);
+  assert.equal(big.pageSize, 200);
+  assert.equal(big.items.length, 200);
+
+  // 0 and NaN fall back to the default 24.
+  assert.equal(paginate(items, 0, 0).pageSize, 24);
+  assert.equal(paginate(items, 0, Number.NaN).pageSize, 24);
+  assert.equal(paginate(items, 0, -5).pageSize, 1);
+});
+
+test("paginate copes with an empty library", () => {
+  const empty = paginate([], 0, 24);
+  assert.deepEqual(empty.items, []);
+  assert.equal(empty.total, 0);
+  assert.equal(empty.totalPages, 1);
+  assert.equal(empty.page, 0);
+});
+
+test("matchesQuery requires every token and ignores case", () => {
+  const naruto = item("动画/Naruto Shippuden/Naruto_001.mp4");
+
+  assert.equal(matchesQuery(naruto, ""), true);
+  assert.equal(matchesQuery(naruto, "   "), true);
+  assert.equal(matchesQuery(naruto, "naruto"), true);
+  assert.equal(matchesQuery(naruto, "NARUTO"), true);
+  assert.equal(matchesQuery(naruto, "naruto 001"), true);
+  // Tokens may be satisfied by different fields (path and file name).
+  assert.equal(matchesQuery(naruto, "动画 mp4"), true);
+  assert.equal(matchesQuery(naruto, "naruto 999"), false);
+  assert.equal(matchesQuery(naruto, "bleach"), false);
+  // Extra whitespace between tokens is collapsed.
+  assert.equal(matchesQuery(naruto, "  naruto   001  "), true);
+});
+
+test("thumbnailOffsets finds a frame past the title card", () => {
+  // Short clips cannot honour the 10% seek, so they fall back progressively.
+  assert.deepEqual(thumbnailOffsets(null), ["10", "3", "0"]);
+  assert.deepEqual(thumbnailOffsets(0), ["10", "3", "0"]);
+  assert.deepEqual(thumbnailOffsets(100), ["10", "3", "0"]);
+  assert.deepEqual(thumbnailOffsets(300), ["30", "10", "3", "0"]);
+  // The ~10% seek is capped at 90s so long films still sample near the start.
+  assert.deepEqual(thumbnailOffsets(2000), ["90", "10", "3", "0"]);
+});
+
+test("thumbnailOffsets never seeks past the end of a short clip", () => {
+  assert.deepEqual(thumbnailOffsets(5), ["2", "3", "0"]);
+  assert.deepEqual(thumbnailOffsets(3), ["2", "0"]);
+  // Degenerate durations collapse to the very first frame.
+  assert.deepEqual(thumbnailOffsets(1), ["0"]);
+});
