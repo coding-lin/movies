@@ -116,6 +116,23 @@ export function mountLocalPlayer(
     }, 400);
   }
 
+  /**
+   * Persists everything now. A closed tab or a backgrounded phone never reaches
+   * destroy(), so without this the last write could be up to 3s stale.
+   */
+  function flushPlaybackState() {
+    saveCurrentProgress();
+    if (prefsTimer) {
+      clearTimeout(prefsTimer);
+      prefsTimer = null;
+      savePlaybackPrefs({
+        volume: video.volume,
+        muted: video.muted,
+        playbackRate: video.playbackRate,
+      });
+    }
+  }
+
   function applyPrefs() {
     video.volume = prefs.volume;
     video.muted = prefs.muted;
@@ -213,6 +230,17 @@ export function mountLocalPlayer(
   video.addEventListener("volumechange", queuePrefsSave, { signal });
   video.addEventListener("ratechange", queuePrefsSave, { signal });
 
+  // pagehide covers closing/reloading the tab (including bfcache navigation),
+  // visibilitychange covers mobile backgrounding and app switching.
+  window.addEventListener("pagehide", flushPlaybackState, { signal });
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.visibilityState === "hidden") flushPlaybackState();
+    },
+    { signal }
+  );
+
   video.addEventListener(
     "timeupdate",
     () => {
@@ -287,15 +315,7 @@ export function mountLocalPlayer(
 
   return {
     destroy() {
-      saveCurrentProgress();
-      if (prefsTimer) {
-        clearTimeout(prefsTimer);
-        savePlaybackPrefs({
-          volume: video.volume,
-          muted: video.muted,
-          playbackRate: video.playbackRate,
-        });
-      }
+      flushPlaybackState();
       video.pause();
       video.removeAttribute("src");
       video.load();

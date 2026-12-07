@@ -21,13 +21,39 @@ import {
 const isDev =
   process.env.NODE_ENV === "development" || process.argv.includes("--dev");
 
+const PORT = Number(process.env.PORT) || 3000;
+
+/** Turns a listen failure into one actionable line instead of a raw stack. */
+function reportListenError(err: NodeJS.ErrnoException): never {
+  if (err.code === "EADDRINUSE") {
+    console.error(
+      [
+        `启动失败：端口 ${PORT} 已被占用。`,
+        "多半是上一个服务没有退出（例如关掉终端窗口时进程仍在后台）。",
+        "处理方式：",
+        "  - 直接换端口：PORT=3001 npm start",
+        `  - 或结束占用进程：Windows 用 netstat -ano | findstr :${PORT} 查到 PID 后 taskkill /PID <PID> /F`,
+        "                   macOS / Linux 用 lsof -i :" + PORT + " 后 kill <PID>",
+      ].join("\n")
+    );
+    process.exit(1);
+  }
+  if (err.code === "EACCES") {
+    console.error(
+      `启动失败：没有权限绑定端口 ${PORT}（1024 以下端口通常需要管理员权限）。用 PORT=3001 npm start 换一个高位端口。`
+    );
+    process.exit(1);
+  }
+  console.error(`启动失败：${err.code || err.name} ${err.message}`);
+  process.exit(1);
+}
+
 /**
  * Local-only server. No remote APIs, no TMDB/VOD/danmu/sync endpoints.
  * It only serves the app shell and streams video files from this computer.
  */
 async function startServer() {
   const app = express();
-  const PORT = 3000;
 
   app.disable("x-powered-by");
   // Runs before every route so a rebound page cannot read the shell or the media.
@@ -75,7 +101,7 @@ async function startServer() {
   app.get("/api/local/media-info", async (req, res) => {
     const relPath = typeof req.query.path === "string" ? req.query.path : "";
     try {
-      await serveLocalMediaInfo(res, relPath);
+      await serveLocalMediaInfo(req, res, relPath);
     } catch {
       res.status(500).json({ error: "读取视频信息失败" });
     }
@@ -124,9 +150,13 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "127.0.0.1", () => {
+  const server = app.listen(PORT, "127.0.0.1", () => {
     console.log(`本地视频服务已启动: http://localhost:${PORT}`);
   });
+  server.on("error", reportListenError);
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error(`启动失败：${err?.message || err}`);
+  process.exit(1);
+});

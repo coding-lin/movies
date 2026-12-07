@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +8,7 @@ import {
   paginate,
   parseRangeHeader,
   resolveLocalVideoPath,
+  serveLocalMediaInfo,
   thumbnailOffsets,
   type LocalVideoItem,
 } from "../src/server/localVideoService";
@@ -221,4 +223,80 @@ test("thumbnailOffsets never seeks past the end of a short clip", () => {
   assert.deepEqual(thumbnailOffsets(3), ["2", "0"]);
   // Degenerate durations collapse to the very first frame.
   assert.deepEqual(thumbnailOffsets(1), ["0"]);
+});
+
+/** Minimal stand-ins for the Express req/res pairs the handlers touch. */
+function fakeReq(headers: Record<string, string> = {}) {
+  return {
+    get(name: string) {
+      return headers[name.toLowerCase()];
+    },
+  } as never;
+}
+
+function fakeRes() {
+  const headers = new Map<string, string>();
+  const res = {
+    statusCode: 200,
+    payload: undefined as unknown,
+    finished: false,
+    setHeader(key: string, value: string) {
+      headers.set(key.toLowerCase(), value);
+      return res;
+    },
+    status(code: number) {
+      res.statusCode = code;
+      return res;
+    },
+    json(body: unknown) {
+      res.payload = body;
+      res.finished = true;
+      return res;
+    },
+    end() {
+      res.finished = true;
+      return res;
+    },
+    header: (key: string) => headers.get(key.toLowerCase()),
+  };
+  return res;
+}
+
+test("serveLocalMediaInfo revalidates with validators instead of trusting max-age", async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "movies-media-"));
+  try {
+    const file = path.join(root, "clip.mp4");
+    await fsp.writeFile(file, Buffer.alloc(1024));
+
+    const first = fakeRes();
+    await serveLocalMediaInfo(fakeReq(), first as never, "clip.mp4", root);
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.header("cache-control"), "public, max-age=86400");
+    const etag = first.header("etag");
+    assert.ok(etag, "expected an ETag so the day-long cache can be revalidated");
+    assert.ok(first.header("last-modified"));
+
+    const revalidated = fakeRes();
+    await serveLocalMediaInfo(
+      fakeReq({ "if-none-match": etag }),
+      revalidated as never,
+      "clip.mp4",
+      root
+    );
+    assert.equal(revalidated.statusCode, 304);
+    assert.equal(revalidated.payload, undefined);
+
+    // Replacing the file in place must produce a different validator.
+    await fsp.writeFile(file, Buffer.alloc(4096));
+    await fsp.utimes(file, new Date(), new Date(Date.now() + 2000));
+    const replaced = fakeRes();
+    await serveLocalMediaInfo(fakeReq(), replaced as never, "clip.mp4", root);
+    assert.notEqual(replaced.header("etag"), etag);
+
+    const missing = fakeRes();
+    await serveLocalMediaInfo(fakeReq(), missing as never, "nope.mp4", root);
+    assert.equal(missing.statusCode, 404);
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
 });

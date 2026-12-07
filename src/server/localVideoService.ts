@@ -568,9 +568,10 @@ async function runFfprobe(abs: string, size: number): Promise<LocalMediaInfo | n
 }
 
 export async function getLocalMediaInfo(
-  relPath: string
+  relPath: string,
+  rootPath?: string
 ): Promise<LocalMediaInfo | null> {
-  const abs = resolveLocalVideoPath(relPath);
+  const abs = resolveLocalVideoPath(relPath, rootPath);
   if (!abs) return null;
   let stat: fs.Stats;
   try {
@@ -579,7 +580,9 @@ export async function getLocalMediaInfo(
   } catch {
     return null;
   }
-  const key = `${relPath}|${stat.mtimeMs}|${stat.size}`;
+  // Keyed by the resolved file plus its size/mtime, so two libraries holding the
+  // same relative path never share an entry, and a replaced file is re-probed.
+  const key = `${abs}|${stat.mtimeMs}|${stat.size}`;
   const cached = mediaInfoCache.get(key);
   if (cached) return cached;
   const inflight = mediaInfoInflight.get(key);
@@ -615,15 +618,40 @@ export async function getLocalMediaInfo(
 }
 
 export async function serveLocalMediaInfo(
+  req: Request,
   res: Response,
-  relPath: string
+  relPath: string,
+  rootPath?: string
 ): Promise<void> {
-  const info = await getLocalMediaInfo(relPath);
+  const abs = resolveLocalVideoPath(relPath, rootPath);
+  let stat: fs.Stats | null = null;
+  try {
+    const s = abs ? await fsp.stat(abs) : null;
+    if (s?.isFile()) stat = s;
+  } catch {
+    stat = null;
+  }
+  if (!abs || !stat) {
+    res.status(404).json({ error: "无法读取视频信息" });
+    return;
+  }
+
+  // Same size+mtime validators as the stream endpoint: a file replaced in place
+  // gets a new ETag, so the day-long max-age cannot serve stale metadata.
+  const { etag, lastModified } = mediaValidators(stat.size, stat.mtimeMs);
+  res.setHeader("ETag", etag);
+  res.setHeader("Last-Modified", lastModified);
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  if (isNotModified(req, etag, lastModified, stat.mtimeMs)) {
+    res.status(304).end();
+    return;
+  }
+
+  const info = await getLocalMediaInfo(relPath, rootPath);
   if (!info) {
     res.status(404).json({ error: "无法读取视频信息" });
     return;
   }
-  res.setHeader("Cache-Control", "public, max-age=86400");
   res.json(info);
 }
 

@@ -6,7 +6,7 @@
 
 - **本地目录扫描**：递归扫描指定目录，自动索引视频文件；目录变更时增量更新
 - **本地播放**：HTTP Range 流式读取，支持拖动进度条、全屏、音量、倍速；读取块 1MB、`preload="auto"`
-- **视频缩略图**：用 ffmpeg 抽取第 3 秒画面，960px 宽 JPEG 并缓存；失败时回退到图标
+- **视频缩略图**：用 ffmpeg 抽取约 10% 时长处的画面（避开片头卡），960px 宽 JPEG 并缓存；失败时回退到图标
 - **继续观看**：记录播放进度，首页显示续播卡片；播放结束自动清除记录
 - **播放偏好**：音量、静音、倍速会保存并在下次打开视频时恢复
 - **上下集切换**：按文件名自然排序定位同目录视频，支持按钮和快捷键
@@ -16,7 +16,7 @@
 
 ## 环境要求
 
-- Node.js 20+
+- Node.js 22+（`.nvmrc` / `.node-version` 与 `engines` 已对齐）
 - ffmpeg / ffprobe：用于生成缩略图和读取媒体信息，可选但推荐
   - 不在 `PATH` 中时，可通过环境变量指定：`FFMPEG_PATH`、`FFPROBE_PATH`
   - Windows PowerShell 示例：`$env:FFMPEG_PATH = "D:\ytdlp\ffmpeg.exe"`
@@ -40,13 +40,21 @@ npm start
 
 `npm start` 直接按生产方式运行（不加载 Vite 中间件）；只有 `npm run dev` 才走开发模式。
 
+默认端口 3000，可用 `PORT` 覆盖（如 `PORT=3001 npm start`）。端口被占用时启动会直接报错并提示如何换端口或结束旧进程，不会抛一串裸堆栈。
+
+没有 `preview` 脚本：`vite preview` 只服务 `dist`，`/api/*` 会全部 404，用 `npm start` 才是完整服务。
+
 ## 测试
 
 ```bash
 npm test
 ```
 
-使用 `node:test`，覆盖路径穿越、Range 解析、分页夹取、搜索匹配、缩略图取帧位置与本机访问守卫。
+使用 `node:test`，覆盖路径穿越、Range 解析、分页夹取、搜索匹配、缩略图取帧位置、媒体信息条件请求与本机访问守卫。
+
+## 持续集成
+
+`.github/workflows/ci.yml` 在每次 push 到 `main` 和每个 PR 上跑同一套校验：`npm ci` → `lint` → `test` → `build:server` → 断言产物存在。本地跑同样四步即可复现。
 
 ## 设置视频目录
 
@@ -79,7 +87,7 @@ npm test
 | `GET/POST /api/local/config` | 读取 / 设置视频目录 |
 | `GET /api/local/videos` | 视频列表，支持 `q`、`dir`、`page`、`pageSize` |
 | `GET /api/local/siblings` | 同目录完整视频列表，用于上下集切换 |
-| `GET /api/local/media-info` | ffprobe 读取的媒体信息 |
+| `GET /api/local/media-info` | ffprobe 读取的媒体信息，带 ETag / Last-Modified，未变更时返回 304 |
 | `GET/HEAD /api/local/stream` | 视频流，支持 Range、ETag、304 |
 | `GET /api/local/thumb` | 缓存的视频缩略图 |
 
@@ -87,7 +95,7 @@ npm test
 
 服务只监听 `127.0.0.1`，但这并不足以挡住浏览器：DNS rebinding 可以让任意网站在浏览器里以「同源」的身份访问本机服务。因此所有请求都会在进入路由前校验：
 
-- `Host` 必须是 `localhost` / `127.0.0.1` / `[::1]`，且端口为 3000
+- `Host` 必须是 `localhost` / `127.0.0.1` / `[::1]`，且端口与实际监听端口一致（默认 3000）
 - 若带 `Origin`，必须是应用自身的源（含端口）；`null` 源一律拒绝
 - `Sec-Fetch-Site: cross-site` 一律拒绝
 
