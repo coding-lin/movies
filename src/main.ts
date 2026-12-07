@@ -1,50 +1,9 @@
-import "./polyfills";
 import "./index.css";
 import { initRouter } from "./router";
 import {
   kickIosStandaloneBlurFix,
   syncIosStandaloneViewport,
 } from "./utils";
-
-// Polyfill smooth-scroll options API on older Smart TV Chromium engines (WebOS / Tizen)
-if (typeof window !== "undefined") {
-  (window as any).__APP_BUILD__ = "2026-12-07-local-video";
-  const proto = Element.prototype;
-  const origElScrollTo = proto.scrollTo;
-  if (typeof origElScrollTo === "function") {
-    proto.scrollTo = function (
-      optionsOrX?: ScrollToOptions | number,
-      y?: number
-    ) {
-      try {
-        if (typeof optionsOrX === "object" && optionsOrX !== null) {
-          origElScrollTo.call(this, optionsOrX);
-        } else {
-          origElScrollTo.call(this, optionsOrX as number, y as number);
-        }
-      } catch {
-        if (typeof optionsOrX === "object" && optionsOrX !== null) {
-          if (typeof optionsOrX.left === "number")
-            this.scrollLeft = optionsOrX.left;
-          if (typeof optionsOrX.top === "number") this.scrollTop = optionsOrX.top;
-        }
-      }
-    };
-  } else {
-    proto.scrollTo = function (
-      optionsOrX?: ScrollToOptions | number,
-      y?: number
-    ) {
-      if (typeof optionsOrX === "object" && optionsOrX !== null) {
-        if (typeof optionsOrX.left === "number") this.scrollLeft = optionsOrX.left;
-        if (typeof optionsOrX.top === "number") this.scrollTop = optionsOrX.top;
-      } else {
-        if (typeof optionsOrX === "number") this.scrollLeft = optionsOrX;
-        if (typeof y === "number") this.scrollTop = y;
-      }
-    };
-  }
-}
 
 type Direction = "up" | "down" | "left" | "right";
 
@@ -183,14 +142,6 @@ function attachSpatialNavigation() {
       (document as any).webkitFullscreenElement ||
       active instanceof HTMLVideoElement
     ) {
-      return;
-    }
-
-    if (e.key === "Select" || e.key === "OK") {
-      if (active && active !== document.body && !(active instanceof HTMLInputElement)) {
-        e.preventDefault();
-        active.click();
-      }
       return;
     }
 
