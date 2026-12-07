@@ -16,6 +16,7 @@ import {
   saveProgress,
 } from "../localPlayback";
 import { createPlayer, type PlayerHandle } from "../players";
+import { createThemePicker } from "../themePicker";
 import { navigate } from "../router";
 import { escapeHtml } from "../utils";
 import type { ViewCleanup } from "./LocalBrowse";
@@ -47,6 +48,7 @@ export function mountLocalPlayer(
 
   const actions = document.createElement("div");
   actions.className = "local-player-actions";
+  const themePicker = createThemePicker(signal, true);
   const prevBtn = document.createElement("button");
   prevBtn.type = "button";
   prevBtn.className = "local-text-btn local-episode-btn";
@@ -57,7 +59,7 @@ export function mountLocalPlayer(
   nextBtn.className = "local-text-btn local-episode-btn";
   nextBtn.innerHTML = `<span>下一集</span>${icons.chevronRight("local-icon-svg")}`;
   nextBtn.disabled = true;
-  actions.append(prevBtn, nextBtn);
+  actions.append(themePicker.button, prevBtn, nextBtn);
   header.append(backBtn, titleBox, actions);
 
   const wrap = document.createElement("div");
@@ -72,7 +74,7 @@ export function mountLocalPlayer(
   status.className = "local-player-status";
   status.textContent = "正在加载本地视频…";
 
-  shell.append(header, wrap);
+  shell.append(header, themePicker.panel, wrap);
   wrap.append(stage, status);
   container.replaceChildren(shell);
 

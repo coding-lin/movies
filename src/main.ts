@@ -1,5 +1,6 @@
 import "./index.css";
 import { initRouter } from "./router";
+import { initTheme } from "./theme";
 import {
   kickIosStandaloneBlurFix,
   syncIosStandaloneViewport,
@@ -185,6 +186,7 @@ function bootstrap() {
   const rootEl = document.getElementById("root");
   if (!rootEl) return;
 
+  initTheme();
   syncIosStandaloneViewport();
 
   const shell = document.createElement("div");

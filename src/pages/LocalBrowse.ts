@@ -13,6 +13,7 @@ import {
   listContinueWatching,
 } from "../localPlayback";
 import { navigate } from "../router";
+import { createThemePicker } from "../themePicker";
 import { cn, escapeHtml, observeResponsiveGrid } from "../utils";
 
 export interface ViewCleanup {
@@ -125,6 +126,9 @@ export function mountLocalBrowse(
   dirBtn.innerHTML = `<span class="local-dir-btn-icon">⌂</span><span>视频目录</span>`;
   dirBtn.setAttribute("aria-expanded", "false");
   rightGroup.appendChild(dirBtn);
+
+  const themePicker = createThemePicker(signal);
+  rightGroup.appendChild(themePicker.button);
   topBar.append(leftGroup, rightGroup);
 
   const dirPanel = document.createElement("div");
@@ -228,7 +232,7 @@ export function mountLocalBrowse(
   countLabel.className = "local-count-label";
   pagination.append(prevBtn, pageLabel, nextBtn, countLabel);
 
-  shell.append(topBar, scanNote, dirPanel, stage, pagination);
+  shell.append(topBar, themePicker.panel, scanNote, dirPanel, stage, pagination);
   container.replaceChildren(shell);
 
   function renderContinueWatching() {

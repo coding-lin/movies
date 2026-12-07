@@ -1,12 +1,59 @@
 /* App surfaces. Re-tinting the whole UI starts here: the page, the cards, the
-   pill buttons and the floating panels all read from these four values. */
-:root {
+   pill buttons and the floating panels all read from these values.
+   Pick one with <html data-theme="..."> (or ?theme=slug in the URL); the
+   attribute-less default is the warm charcoal palette. */
+html {
+  --surface-page: #131110;
+  --surface-raised: #1c1917;
+  --surface-pill: rgba(43, 38, 35, 0.94);
+  --surface-pill-hover: rgba(58, 52, 47, 0.96);
+  --surface-panel: rgba(28, 25, 23, 0.97);
+  --surface-chip: rgba(19, 17, 16, 0.86);
+}
+
+html[data-theme="slate"] {
   --surface-page: #0d1017;
   --surface-raised: #161b24;
   --surface-pill: rgba(34, 41, 54, 0.94);
   --surface-pill-hover: rgba(46, 55, 71, 0.96);
   --surface-panel: rgba(21, 26, 35, 0.97);
   --surface-chip: rgba(13, 16, 22, 0.86);
+}
+
+html[data-theme="navy"] {
+  --surface-page: #0a1020;
+  --surface-raised: #121a2c;
+  --surface-pill: rgba(28, 38, 60, 0.94);
+  --surface-pill-hover: rgba(40, 53, 80, 0.96);
+  --surface-panel: rgba(18, 26, 42, 0.97);
+  --surface-chip: rgba(10, 16, 32, 0.86);
+}
+
+html[data-theme="forest"] {
+  --surface-page: #0b1210;
+  --surface-raised: #131c19;
+  --surface-pill: rgba(28, 42, 37, 0.94);
+  --surface-pill-hover: rgba(40, 58, 51, 0.96);
+  --surface-panel: rgba(18, 28, 25, 0.97);
+  --surface-chip: rgba(11, 18, 16, 0.86);
+}
+
+html[data-theme="plum"] {
+  --surface-page: #100e18;
+  --surface-raised: #191627;
+  --surface-pill: rgba(38, 33, 58, 0.94);
+  --surface-pill-hover: rgba(52, 45, 76, 0.96);
+  --surface-panel: rgba(24, 21, 38, 0.97);
+  --surface-chip: rgba(16, 14, 24, 0.86);
+}
+
+html[data-theme="graphite"] {
+  --surface-page: #111111;
+  --surface-raised: #1a1a1a;
+  --surface-pill: rgba(42, 42, 42, 0.94);
+  --surface-pill-hover: rgba(56, 56, 56, 0.96);
+  --surface-panel: rgba(26, 26, 26, 0.97);
+  --surface-chip: rgba(17, 17, 17, 0.86);
 }
 
 *,
@@ -1123,6 +1170,65 @@ html.ios-standalone .modal-backdrop {
   display: none;
 }
 
+.local-theme-panel {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 24px 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  background: var(--surface-panel);
+}
+
+.local-theme-panel[hidden] {
+  display: none;
+}
+
+.local-theme-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: var(--surface-pill);
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.local-theme-option:hover {
+  background: var(--surface-pill-hover);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.local-theme-option.is-active {
+  border-color: rgba(255, 255, 255, 0.62);
+}
+
+.local-theme-option.is-active::after {
+  content: "✓";
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+.local-theme-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+/* Compact variant used in the player header, where space is tight. */
+.local-theme-icon-btn {
+  padding: 9px 11px;
+}
+
 .local-dir-label {
   font-size: 13px;
   color: rgba(255, 255, 255, 0.6);
@@ -1664,6 +1770,10 @@ html.ios-standalone .modal-backdrop {
   }
 
   .local-dir-panel {
+    margin: 0 16px 8px;
+  }
+
+  .local-theme-panel {
     margin: 0 16px 8px;
   }
 

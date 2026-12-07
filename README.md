@@ -13,6 +13,7 @@
 - **上下集切换**：按文件名自然排序定位同目录视频，支持按钮和快捷键
 - **文件信息**：通过 ffprobe 显示分辨率、视频/音频编码、码率、时长和文件大小
 - **本地搜索**：按文件名或路径搜索，多关键词空格分隔
+- **主题配色**：内置 6 套深色主题（暖炭灰 / 蓝灰 / 深藏青 / 深墨绿 / 深紫 / 中性灰），首页、搜索页、播放页顶栏都能切换，选择记在 `localStorage`，全站共享
 - **界面**：视频列表左上角起排，宽屏每行约 6 个，分页固定在底部居中
 
 ## 环境要求
@@ -114,6 +115,8 @@ src/pages/LocalBrowse.ts          本地视频列表与继续观看
 src/pages/Search.ts               本地文件名 / 路径搜索
 src/pages/LocalPlayer.ts          播放器页面、进度、偏好、上下集
 src/players/                      Artplayer 适配层，只暴露原生 video 元素
+src/theme.ts                      主题清单、localStorage 记忆、写 <html data-theme>
+src/themePicker.ts                顶栏的配色切换按钮与面板（各页复用）
 src/localApi.ts                   前端本地 API 封装
 src/localPlayback.ts              播放进度与偏好存储
 tests/                            node:test 单元测试
