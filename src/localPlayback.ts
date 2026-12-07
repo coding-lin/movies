@@ -74,6 +74,38 @@ export function getProgress(root: string, relPath: string): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+export interface ProgressSnapshot {
+  time: number;
+  duration: number;
+  /** 0–100; 0 when the duration was never recorded. */
+  percent: number;
+}
+
+/**
+ * Same data the continue-watching row uses, for a single card. Returns null when
+ * the file was never started or is already finished, so the grid can skip the bar.
+ */
+export function getProgressSnapshot(
+  root: string,
+  relPath: string
+): ProgressSnapshot | null {
+  const time = Number(read(progressKey(root, relPath)) || read(legacyKey(relPath)));
+  if (!Number.isFinite(time) || time <= 1) return null;
+  let duration = 0;
+  try {
+    const meta = JSON.parse(read(metaKey(root, relPath)) || "{}") as ProgressMeta;
+    duration = Number(meta.duration) || 0;
+  } catch {
+    // Ignore malformed metadata.
+  }
+  if (duration > 0 && time >= duration - 5) return null;
+  return {
+    time,
+    duration,
+    percent: duration > 0 ? Math.min(100, Math.max(0, (time / duration) * 100)) : 0,
+  };
+}
+
 export function saveProgress(
   root: string,
   relPath: string,

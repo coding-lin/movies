@@ -10,6 +10,7 @@ import {
 import {
   clearProgress,
   formatPlaybackTime,
+  getProgressSnapshot,
   listContinueWatching,
 } from "../localPlayback";
 import { navigate } from "../router";
@@ -345,6 +346,18 @@ export function mountLocalBrowse(
           signal,
         });
         thumb.addEventListener("error", () => thumb.remove(), { signal });
+      }
+      const snapshot = getProgressSnapshot(root, item.path);
+      const poster = card.querySelector(".local-card-poster");
+      if (snapshot && poster && snapshot.percent >= 1) {
+        const bar = document.createElement("div");
+        bar.className = "local-card-progress";
+        bar.title = `已观看 ${Math.round(snapshot.percent)}%`;
+        const fill = document.createElement("span");
+        // Keep a sliver visible so 1% does not render as an empty track.
+        fill.style.width = `${Math.max(2, snapshot.percent).toFixed(1)}%`;
+        bar.appendChild(fill);
+        poster.appendChild(bar);
       }
       frag.appendChild(card);
     });

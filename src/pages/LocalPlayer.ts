@@ -49,6 +49,15 @@ export function mountLocalPlayer(
   const actions = document.createElement("div");
   actions.className = "local-player-actions";
   const themePicker = createThemePicker(signal, true);
+  const episodesBtn = document.createElement("button");
+  episodesBtn.type = "button";
+  episodesBtn.className = "local-icon-btn local-theme-icon-btn";
+  episodesBtn.innerHTML = icons.list("local-icon-svg");
+  episodesBtn.setAttribute("aria-label", "剧集列表");
+  episodesBtn.setAttribute("aria-expanded", "false");
+  episodesBtn.title = "剧集列表";
+  // Enabled once the sibling list arrives; a lone file has nothing to show.
+  episodesBtn.disabled = true;
   const prevBtn = document.createElement("button");
   prevBtn.type = "button";
   prevBtn.className = "local-text-btn local-episode-btn";
@@ -59,7 +68,7 @@ export function mountLocalPlayer(
   nextBtn.className = "local-text-btn local-episode-btn";
   nextBtn.innerHTML = `<span>下一集</span>${icons.chevronRight("local-icon-svg")}`;
   nextBtn.disabled = true;
-  actions.append(themePicker.button, prevBtn, nextBtn);
+  actions.append(themePicker.button, episodesBtn, prevBtn, nextBtn);
   header.append(backBtn, titleBox, actions);
 
   const wrap = document.createElement("div");
@@ -74,8 +83,25 @@ export function mountLocalPlayer(
   status.className = "local-player-status";
   status.textContent = "正在加载本地视频…";
 
+  const drawer = document.createElement("aside");
+  drawer.className = "local-episodes";
+  drawer.hidden = true;
+  drawer.innerHTML = `<div class="local-episodes-head"><span class="local-episodes-title">剧集</span><button type="button" class="local-episodes-close" aria-label="关闭剧集列表">${icons.x("local-icon-svg")}</button></div><ol class="local-episodes-list"></ol>`;
+
+  const nextUp = document.createElement("div");
+  nextUp.className = "local-nextup";
+  nextUp.hidden = true;
+  nextUp.innerHTML = `
+    <p class="local-nextup-label">即将播放下一集</p>
+    <p class="local-nextup-name"></p>
+    <div class="local-nextup-actions">
+      <button type="button" class="local-text-btn local-nextup-cancel">取消</button>
+      <button type="button" class="local-text-btn local-nextup-now">立即播放</button>
+    </div>
+  `;
+
   shell.append(header, themePicker.panel, wrap);
-  wrap.append(stage, status);
+  wrap.append(stage, status, drawer, nextUp);
   container.replaceChildren(shell);
 
   const prefs = getPlaybackPrefs();
@@ -155,6 +181,8 @@ export function mountLocalPlayer(
       siblings = data.paths;
       currentIndex = siblings.indexOf(relPath);
       updateEpisodeButtons();
+      episodesBtn.disabled = siblings.length <= 1;
+      renderEpisodes();
     } catch {
       // Episode navigation is optional; playback still works without it.
     }
@@ -186,6 +214,106 @@ export function mountLocalPlayer(
     saveCurrentProgress();
     navigate(localPlayerUrl(target));
   }
+
+  const episodesList = drawer.querySelector<HTMLOListElement>(".local-episodes-list");
+
+  function renderEpisodes() {
+    if (!episodesList) return;
+    const frag = document.createDocumentFragment();
+    siblings.forEach((path, index) => {
+      const name = path.split("/").pop() || path;
+      const item = document.createElement("li");
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "local-episode-row";
+      if (index === currentIndex) {
+        row.classList.add("is-current");
+        row.setAttribute("aria-current", "true");
+      }
+      row.innerHTML = `<span class="local-episode-index">${String(index + 1).padStart(2, "0")}</span><span class="local-episode-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>`;
+      row.addEventListener(
+        "click",
+        () => {
+          closeDrawer();
+          if (index === currentIndex) return;
+          saveCurrentProgress();
+          navigate(localPlayerUrl(path));
+        },
+        { signal }
+      );
+      item.appendChild(row);
+      frag.appendChild(item);
+    });
+    episodesList.replaceChildren(frag);
+  }
+
+  function openDrawer() {
+    drawer.hidden = false;
+    episodesBtn.setAttribute("aria-expanded", "true");
+    episodesList
+      ?.querySelector(".local-episode-row.is-current")
+      ?.scrollIntoView({ block: "nearest" });
+  }
+
+  function closeDrawer() {
+    drawer.hidden = true;
+    episodesBtn.setAttribute("aria-expanded", "false");
+  }
+
+  let nextUpTimer: ReturnType<typeof setInterval> | null = null;
+  const AUTOPLAY_SECONDS = 5;
+  const nextUpLabel = nextUp.querySelector<HTMLParagraphElement>(".local-nextup-label");
+  const nextUpName = nextUp.querySelector<HTMLParagraphElement>(".local-nextup-name");
+
+  function cancelNextUp() {
+    if (nextUpTimer) {
+      clearInterval(nextUpTimer);
+      nextUpTimer = null;
+    }
+    nextUp.hidden = true;
+  }
+
+  /** Shown when a file finishes and the folder has a following video. */
+  function startNextUp() {
+    const next = siblings[currentIndex + 1];
+    if (!next || !nextUpLabel || !nextUpName) return;
+    nextUpName.textContent = next.split("/").pop() || next;
+    let remaining = AUTOPLAY_SECONDS;
+    nextUpLabel.textContent = `即将播放下一集 · ${remaining} 秒`;
+    nextUp.hidden = false;
+    nextUpTimer = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        cancelNextUp();
+        goToEpisode(1);
+        return;
+      }
+      nextUpLabel.textContent = `即将播放下一集 · ${remaining} 秒`;
+    }, 1000);
+  }
+
+  episodesBtn.addEventListener(
+    "click",
+    () => {
+      if (drawer.hidden) openDrawer();
+      else closeDrawer();
+    },
+    { signal }
+  );
+  drawer
+    .querySelector(".local-episodes-close")
+    ?.addEventListener("click", closeDrawer, { signal });
+  nextUp
+    .querySelector(".local-nextup-cancel")
+    ?.addEventListener("click", cancelNextUp, { signal });
+  nextUp.querySelector(".local-nextup-now")?.addEventListener(
+    "click",
+    () => {
+      cancelNextUp();
+      goToEpisode(1);
+    },
+    { signal }
+  );
 
   prevBtn.addEventListener("click", () => goToEpisode(-1), { signal });
   nextBtn.addEventListener("click", () => goToEpisode(1), { signal });
@@ -231,6 +359,10 @@ export function mountLocalPlayer(
     media.addEventListener("volumechange", queuePrefsSave, { signal });
     media.addEventListener("ratechange", queuePrefsSave, { signal });
 
+    // Any deliberate playback (replay, seek back) drops the auto-advance offer.
+    media.addEventListener("play", cancelNextUp, { signal });
+    media.addEventListener("seeking", cancelNextUp, { signal });
+
     media.addEventListener(
       "timeupdate",
       () => {
@@ -246,6 +378,7 @@ export function mountLocalPlayer(
       "ended",
       () => {
         clearProgress(root, relPath);
+        startNextUp();
       },
       { signal }
     );
@@ -268,6 +401,11 @@ export function mountLocalPlayer(
       if (document.fullscreenElement) return;
       if (e.key === "Escape") {
         e.preventDefault();
+        // Close the episode drawer before leaving the page.
+        if (!drawer.hidden) {
+          closeDrawer();
+          return;
+        }
         navigate("/");
         return;
       }
@@ -348,6 +486,7 @@ export function mountLocalPlayer(
   return {
     destroy() {
       disposed = true;
+      cancelNextUp();
       flushPlaybackState();
       if (video) {
         try {

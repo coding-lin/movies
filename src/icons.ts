@@ -124,6 +124,12 @@ export const icons = {
       className,
       { size }
     ),
+  list: (className = "", size = 18) =>
+    svg(
+      `<path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>`,
+      className,
+      { size }
+    ),
   arrowUpDown: (className = "", size = 14) =>
     svg(
       `<path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/>`,
