@@ -1,3 +1,14 @@
+/* App surfaces. Re-tinting the whole UI starts here: the page, the cards, the
+   pill buttons and the floating panels all read from these four values. */
+:root {
+  --surface-page: #0d1017;
+  --surface-raised: #161b24;
+  --surface-pill: rgba(34, 41, 54, 0.94);
+  --surface-pill-hover: rgba(46, 55, 71, 0.96);
+  --surface-panel: rgba(21, 26, 35, 0.97);
+  --surface-chip: rgba(13, 16, 22, 0.86);
+}
+
 *,
 *::before,
 *::after {
@@ -10,7 +21,7 @@ body {
   padding: 0;
   width: 100%;
   height: 100%;
-  background-color: #000000;
+  background-color: var(--surface-page);
   color: #ffffff;
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans",
@@ -73,7 +84,7 @@ svg {
   height: 100dvh;
   min-height: 100vh;
   min-height: 100dvh;
-  background-color: #000000;
+  background-color: var(--surface-page);
   color: #ffffff;
   overflow: hidden;
   position: relative;
@@ -102,7 +113,7 @@ svg {
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background-color: #000000;
+  background-color: var(--surface-page);
 }
 
 /* Segmented Capsule Switcher (Movies/Shows or All/Movies/Shows) */
@@ -217,7 +228,7 @@ svg {
   isolation: isolate;
   border-radius: 12px;
   overflow: hidden;
-  background-color: #111111;
+  background-color: var(--surface-raised);
   border: 1px solid rgba(255, 255, 255, 0.1);
   transition: border-color 300ms ease-out, box-shadow 200ms ease-out;
 }
@@ -248,7 +259,7 @@ svg {
   height: 24px;
   padding: 0;
   line-height: 0;
-  background-color: rgba(12, 12, 14, 0.86);
+  background-color: var(--surface-chip);
   color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 9999px;
@@ -277,7 +288,7 @@ svg {
   }
 
   .media-card-remove:hover {
-    background-color: rgba(38, 38, 38, 0.95);
+    background-color: var(--surface-pill-hover);
     border-color: rgba(255, 255, 255, 0.6);
   }
 
@@ -425,7 +436,7 @@ svg {
   width: 88px;
   padding: 5px;
   border-radius: 12px;
-  background: rgba(18, 18, 18, 0.92);
+  background: var(--surface-panel);
   border: none;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
   display: flex;
@@ -463,7 +474,7 @@ svg {
   width: min(396px, calc(100vw - 32px));
   max-height: 68vh;
   border-radius: 24px;
-  background-color: rgba(18, 18, 18, 0.96);
+  background-color: var(--surface-panel);
   border: 1px solid rgba(255, 255, 255, 0.16);
   padding: 14px;
   z-index: 50;
@@ -748,7 +759,7 @@ html.no-focus-visible .move-action-btn--secondary:focus {
 }
 
 html.no-focus-visible .move-action-btn--primary:focus {
-  box-shadow: 0 0 0 2px #121212, 0 0 0 4px rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 2px var(--surface-page), 0 0 0 4px rgba(255, 255, 255, 0.85);
 }
 
 html.no-focus-visible .sync-modal-close:focus .sync-modal-close-icon,
@@ -802,7 +813,7 @@ html.no-focus-visible .douban-btn:focus .player-action-btn-inner {
 }
 
 html.no-focus-visible .manual-search-submit:focus {
-  box-shadow: 0 0 0 2px #121212, 0 0 0 4px rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 2px var(--surface-page), 0 0 0 4px rgba(255, 255, 255, 0.85);
 }
 
 html.no-focus-visible .manual-search-submit:focus .manual-search-submit-inner {
@@ -837,7 +848,7 @@ html.no-focus-visible .episodes-popover-action.is-active:focus,
 html.no-focus-visible .season-btn.is-active:focus,
 html.no-focus-visible .episode-btn.is-active:focus,
 html.no-focus-visible .manual-search-submit:focus {
-  box-shadow: 0 0 0 2px #121212, 0 0 0 4px rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 2px var(--surface-page), 0 0 0 4px rgba(255, 255, 255, 0.85);
 }
 
 /* Top fixed #000000 color-extension candidate for iOS 26/27 standalone PWA ONLY (zero paint via background-clip: text; Safari untouched) */
@@ -856,7 +867,7 @@ html.no-focus-visible .manual-search-submit:focus {
     height: 11px;
     z-index: 2147483647;
     pointer-events: none;
-    background-color: #000000;
+    background-color: var(--surface-page);
     -webkit-background-clip: text;
     background-clip: text;
   }
@@ -948,7 +959,7 @@ html.ios-standalone .modal-backdrop {
    ========================================================= */
 
 .browse-page--local {
-  background: #000;
+  background: var(--surface-page);
 }
 
 .browse-page--local .local-stage.browse-stage {
@@ -1009,7 +1020,7 @@ html.ios-standalone .modal-backdrop {
   gap: 8px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 999px;
-  background: rgba(28, 28, 28, 0.9);
+  background: var(--surface-pill);
   color: #fff;
   cursor: pointer;
   font: inherit;
@@ -1023,7 +1034,7 @@ html.ios-standalone .modal-backdrop {
 .local-page-btn:hover:not(:disabled),
 .local-save-btn:hover:not(:disabled),
 .local-back-btn:hover {
-  background: #333;
+  background: var(--surface-pill-hover);
   border-color: rgba(255, 255, 255, 0.4);
 }
 
@@ -1051,7 +1062,7 @@ html.ios-standalone .modal-backdrop {
   min-width: min(480px, 46vw);
   padding: 10px 16px;
   border-radius: 999px;
-  background: rgba(28, 28, 28, 0.95);
+  background: var(--surface-pill);
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
@@ -1105,7 +1116,7 @@ html.ios-standalone .modal-backdrop {
   padding: 12px 14px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 14px;
-  background: rgba(20, 20, 20, 0.96);
+  background: var(--surface-panel);
 }
 
 .local-dir-panel[hidden] {
@@ -1133,7 +1144,7 @@ html.ios-standalone .modal-backdrop {
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 9px;
   padding: 9px 12px;
-  background: #000;
+  background: var(--surface-page);
   color: #fff;
   font: inherit;
   font-size: 13px;
@@ -1200,7 +1211,7 @@ html.ios-standalone .modal-backdrop {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 12px;
-  background: #141416;
+  background: var(--surface-raised);
   color: inherit;
   text-decoration: none;
   transition: border-color 160ms ease, transform 160ms ease;
@@ -1216,7 +1227,7 @@ html.ios-standalone .modal-backdrop {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  background: #0b0b0c;
+  background: var(--surface-page);
 }
 
 .local-continue-poster img {
