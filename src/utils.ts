@@ -1,6 +1,5 @@
 import type { MediaItem } from "./types";
 import { icons } from "./icons";
-import { pushSyncState } from "./sync";
 
 const WATCH_HISTORY_KEY = "watch_history";
 const WATCH_LATER_KEY = "watch_later";
@@ -77,7 +76,6 @@ export function loadWatchHistory(): MediaItem[] {
 
 export function clearWatchHistory(): void {
   clearStoredMediaList(WATCH_HISTORY_KEY);
-  void pushSyncState({ history: [], historyMode: "replace" });
 }
 
 export function loadWatchLater(): MediaItem[] {
@@ -86,7 +84,6 @@ export function loadWatchLater(): MediaItem[] {
 
 export function clearWatchLater(): void {
   clearStoredMediaList(WATCH_LATER_KEY);
-  void pushSyncState({ saved: [], savedMode: "replace" });
 }
 
 export function isInWatchLater(
@@ -148,8 +145,6 @@ export function toggleWatchLater(item: MediaItem): boolean {
       localStorage.removeItem(WATCH_LATER_KEY);
     }
   } catch {}
-
-  void pushSyncState({ saved: updated, savedMode: exists ? "replace" : "merge" });
 
   return !exists;
 }
@@ -506,7 +501,6 @@ export function removeFromWatchHistory(
   itemToRemove: MediaItem
 ): MediaItem[] {
   const updated = removeFromStoredMediaList(WATCH_HISTORY_KEY, prev, itemToRemove);
-  void pushSyncState({ history: updated, historyMode: "replace" });
   return updated;
 }
 
@@ -515,7 +509,6 @@ export function removeFromWatchLater(
   itemToRemove: MediaItem
 ): MediaItem[] {
   const updated = removeFromStoredMediaList(WATCH_LATER_KEY, prev, itemToRemove);
-  void pushSyncState({ saved: updated, savedMode: "replace" });
   return updated;
 }
 

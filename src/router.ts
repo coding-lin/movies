@@ -1,9 +1,7 @@
-import { mount as mountHistory } from "./pages/History";
-import { mount as mountHome, type ViewCleanup } from "./pages/Home";
-import { mount as mountPlayer } from "./pages/Player";
-import { mount as mountRankings } from "./pages/Rankings";
+import { mount as mountHome } from "./pages/Home";
+import { mountLocalPlayer } from "./pages/LocalPlayer";
 import { mount as mountSearch } from "./pages/Search";
-import { mount as mountWatchLater } from "./pages/WatchLater";
+import type { ViewCleanup } from "./pages/LocalBrowse";
 
 export interface NavigateOptions {
   replace?: boolean;
@@ -23,28 +21,14 @@ function matchAndMount(pathname: string): boolean {
     activeView = mountHome(stageContainer);
     return true;
   }
-  if (pathname === "/rankings") {
-    activeView = mountRankings(stageContainer);
-    return true;
-  }
-  if (pathname === "/history") {
-    activeView = mountHistory(stageContainer);
-    return true;
-  }
-  if (pathname === "/saved" || pathname === "/watch-later") {
-    activeView = mountWatchLater(stageContainer);
-    return true;
-  }
   if (pathname === "/search") {
     activeView = mountSearch(stageContainer);
     return true;
   }
 
-  const playerMatch = pathname.match(/^\/player\/(movie|tv)\/([^/]+)$/);
+  const playerMatch = pathname.match(/^\/player\/local\/(.+)$/);
   if (playerMatch) {
-    const type = playerMatch[1] as "movie" | "tv";
-    const id = decodeURIComponent(playerMatch[2]);
-    activeView = mountPlayer(stageContainer, { type, id }, navigate);
+    activeView = mountLocalPlayer(stageContainer, playerMatch[1]);
     return true;
   }
 
@@ -66,13 +50,11 @@ function renderCurrentRoute() {
     } catch {}
   }
 
-  // Clean up previous view DOM, listeners, pending fetches, and HLS instances
   if (activeView) {
     activeView.destroy();
     activeView = null;
   }
 
-  // Fallback unknown routes to Home (matching <Route path="*" element={<Navigate to="/" replace />} />)
   if (!matchAndMount(pathname)) {
     currentHistoryIdx = window.history.state?.idx ?? currentHistoryIdx;
     window.history.replaceState({ idx: currentHistoryIdx }, "", "/");
@@ -89,9 +71,7 @@ export function navigate(path: string, opts?: NavigateOptions): void {
   const nextFull = `${url.pathname}${url.search}${url.hash}`;
   const curFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
 
-  if (nextFull === curFull && !opts?.replace) {
-    return;
-  }
+  if (nextFull === curFull && !opts?.replace) return;
 
   if (opts?.replace) {
     window.history.replaceState({ idx: currentHistoryIdx }, "", nextFull);
@@ -99,7 +79,6 @@ export function navigate(path: string, opts?: NavigateOptions): void {
     currentHistoryIdx += 1;
     window.history.pushState({ idx: currentHistoryIdx }, "", nextFull);
   }
-
   renderCurrentRoute();
 }
 
@@ -128,7 +107,6 @@ export function initRouter(
     `${window.location.pathname}${window.location.search}${window.location.hash}`
   );
 
-  // Intercept internal <a> clicks cleanly without full page reloads
   document.addEventListener(
     "click",
     (e) => {
@@ -142,7 +120,6 @@ export function initRouter(
       ) {
         return;
       }
-
       const target = e.target as Element | null;
       const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
       if (!anchor) return;
@@ -155,7 +132,6 @@ export function initRouter(
       } catch {
         return;
       }
-
       if (url.origin !== window.location.origin) return;
 
       e.preventDefault();

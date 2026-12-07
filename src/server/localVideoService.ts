@@ -1,0 +1,914 @@
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { Request, Response } from "express";
+
+const VIDEO_EXTENSIONS = new Set([
+  ".mp4",
+  ".mkv",
+  ".webm",
+  ".mov",
+  ".m4v",
+  ".avi",
+  ".flv",
+  ".wmv",
+  ".mpg",
+  ".mpeg",
+  ".3gp",
+  ".ogv",
+  ".vob",
+  ".ts",
+  ".m3u8",
+]);
+
+const MIME_TYPES: Record<string, string> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mkv: "video/x-matroska",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  avi: "video/x-msvideo",
+  flv: "video/x-flv",
+  wmv: "video/x-ms-wmv",
+  mpg: "video/mpeg",
+  mpeg: "video/mpeg",
+  "3gp": "video/3gpp",
+  ogv: "video/ogg",
+  vob: "video/mp2p",
+  ts: "video/mp2t",
+  m3u8: "application/vnd.apple.mpegurl",
+};
+
+const CONFIG_FILE = path.resolve(process.cwd(), ".local/video-dir.json");
+const THUMB_DIR = path.resolve(process.cwd(), ".local/thumbs");
+const THUMB_CONCURRENCY = 2;
+const THUMB_TIMEOUT_MS = 15000;
+const INDEX_TTL_MS = 60_000;
+const WATCH_DEBOUNCE_MS = 200;
+const MAX_ACTIVE_STREAMS = 8;
+const MEDIA_INFO_TIMEOUT_MS = 10_000;
+const MEDIA_INFO_CONCURRENCY = 2;
+const MAX_SCAN_DEPTH = 8;
+const MAX_FILES = 20000;
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  "AppData",
+  "$RECYCLE.BIN",
+  "System Volume Information",
+]);
+
+export interface LocalVideoItem {
+  id: string;
+  path: string;
+  name: string;
+  ext: string;
+  size: number;
+  mtime: number;
+}
+
+export interface LocalMediaInfo {
+  size: number;
+  duration: number;
+  width: number;
+  height: number;
+  videoCodec: string;
+  audioCodec: string;
+  bitrate: number;
+  format: string;
+}
+
+let rootOverride: string | null = null;
+let videoIndex: LocalVideoItem[] | null = null;
+let indexRoot = "";
+let indexAt = 0;
+let scanInflight: Promise<LocalVideoItem[]> | null = null;
+let dirWatcher: fs.FSWatcher | null = null;
+let watchedRoot = "";
+let watchTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingWatchPaths = new Set<string>();
+const thumbInflight = new Map<string, Promise<string | null>>();
+let thumbActive = 0;
+const thumbWaiters: Array<() => void> = [];
+const mediaInfoCache = new Map<string, LocalMediaInfo>();
+const mediaInfoInflight = new Map<string, Promise<LocalMediaInfo>>();
+let mediaInfoActive = 0;
+const mediaInfoWaiters: Array<() => void> = [];
+let activeStreams = 0;
+
+function releaseThumbSlot(): void {
+  thumbActive -= 1;
+  const next = thumbWaiters.shift();
+  if (next) next();
+}
+
+function acquireThumbSlot(): Promise<() => void> {
+  if (thumbActive < THUMB_CONCURRENCY) {
+    thumbActive += 1;
+    return Promise.resolve(releaseThumbSlot);
+  }
+  return new Promise((resolve) => {
+    thumbWaiters.push(() => {
+      thumbActive += 1;
+      resolve(releaseThumbSlot);
+    });
+  });
+}
+
+function ffmpegBinary(): string {
+  return process.env.FFMPEG_PATH?.trim() || "ffmpeg";
+}
+
+function ffprobeBinary(): string {
+  const explicit = process.env.FFPROBE_PATH?.trim();
+  if (explicit) return explicit;
+  const ffmpeg = process.env.FFMPEG_PATH?.trim();
+  if (ffmpeg) {
+    return path.join(path.dirname(ffmpeg), `ffprobe${path.extname(ffmpeg)}`);
+  }
+  return "ffprobe";
+}
+
+function releaseMediaInfoSlot(): void {
+  mediaInfoActive -= 1;
+  const next = mediaInfoWaiters.shift();
+  if (next) next();
+}
+
+function acquireMediaInfoSlot(): Promise<() => void> {
+  if (mediaInfoActive < MEDIA_INFO_CONCURRENCY) {
+    mediaInfoActive += 1;
+    return Promise.resolve(releaseMediaInfoSlot);
+  }
+  return new Promise((resolve) => {
+    mediaInfoWaiters.push(() => {
+      mediaInfoActive += 1;
+      resolve(releaseMediaInfoSlot);
+    });
+  });
+}
+
+function exists(target: string): boolean {
+  try {
+    fs.accessSync(target, fs.constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getDefaultVideoRoot(): string {
+  const fromEnv = process.env.LOCAL_VIDEO_DIR?.trim();
+  if (fromEnv && exists(path.resolve(fromEnv))) return path.resolve(fromEnv);
+  const videosDir = path.join(os.homedir(), "Videos");
+  if (exists(videosDir)) return videosDir;
+  return path.join(process.cwd(), "local-videos");
+}
+
+export function getVideoRoot(): string {
+  if (rootOverride) return rootOverride;
+  try {
+    const raw = fs.readFileSync(CONFIG_FILE, "utf8");
+    const saved = JSON.parse(raw)?.dir;
+    if (typeof saved === "string" && saved.trim()) {
+      const resolved = path.resolve(saved.trim());
+      if (exists(resolved) && fs.statSync(resolved).isDirectory()) {
+        rootOverride = resolved;
+        return resolved;
+      }
+    }
+  } catch {
+    // No saved config yet, fall back to the default directory.
+  }
+  rootOverride = getDefaultVideoRoot();
+  return rootOverride;
+}
+
+export function setVideoRoot(input: unknown): string {
+  const raw = typeof input === "string" ? input.trim() : "";
+  if (!raw) throw new Error("目录不能为空");
+  const resolved = path.resolve(raw);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error("目录不存在，请检查路径后重试");
+  }
+  if (!stat.isDirectory()) throw new Error("请输入一个文件夹路径");
+  fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify({ dir: resolved }, null, 2), "utf8");
+  rootOverride = resolved;
+  invalidateIndex();
+  return resolved;
+}
+
+function toRelativePath(root: string, abs: string): string {
+  return path.relative(root, abs).split(path.sep).join("/");
+}
+
+async function walkDirectory(
+  dir: string,
+  root: string,
+  depth: number,
+  files: LocalVideoItem[]
+): Promise<void> {
+  if (depth > MAX_SCAN_DEPTH || files.length >= MAX_FILES) return;
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
+    const abs = path.join(dir, entry.name);
+    try {
+      if (entry.isDirectory()) {
+        await walkDirectory(abs, root, depth + 1, files);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!VIDEO_EXTENSIONS.has(ext)) continue;
+        const stat = await fsp.stat(abs);
+        const rel = toRelativePath(root, abs);
+        files.push({
+          id: Buffer.from(rel, "utf8").toString("base64url"),
+          path: rel,
+          name: entry.name,
+          ext: ext.slice(1),
+          size: stat.size,
+          mtime: stat.mtimeMs,
+        });
+        if (files.length >= MAX_FILES) return;
+      }
+    } catch {
+      // Unreadable entries are skipped; a single bad file should not break the library.
+    }
+  }
+}
+
+function itemFromAbs(root: string, abs: string): LocalVideoItem | null {
+  const ext = path.extname(abs).toLowerCase();
+  if (!VIDEO_EXTENSIONS.has(ext)) return null;
+  try {
+    const stat = fs.statSync(abs);
+    if (!stat.isFile()) return null;
+    const rel = toRelativePath(root, abs);
+    return {
+      id: Buffer.from(rel, "utf8").toString("base64url"),
+      path: rel,
+      name: path.basename(abs),
+      ext: ext.slice(1),
+      size: stat.size,
+      mtime: stat.mtimeMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function invalidateIndex(): void {
+  videoIndex = null;
+  indexAt = 0;
+  pendingWatchPaths.clear();
+  if (watchTimer) {
+    clearTimeout(watchTimer);
+    watchTimer = null;
+  }
+}
+
+function stopWatcher(): void {
+  if (dirWatcher) {
+    try {
+      dirWatcher.close();
+    } catch {
+      // Watcher may already be closed.
+    }
+    dirWatcher = null;
+  }
+  watchedRoot = "";
+}
+
+function ensureWatcher(root: string): void {
+  if (dirWatcher && watchedRoot === root) return;
+  stopWatcher();
+  watchedRoot = root;
+  try {
+    dirWatcher = fs.watch(root, { recursive: true }, (_eventType, filename) => {
+      if (!filename) {
+        invalidateIndex();
+        return;
+      }
+      const rel = String(filename).replace(/\\/g, "/");
+      const segments = rel.split("/");
+      if (segments.some((seg) => seg.startsWith(".") || SKIP_DIRS.has(seg))) return;
+      if (VIDEO_EXTENSIONS.has(path.extname(rel).toLowerCase())) {
+        pendingWatchPaths.add(rel);
+      } else {
+        // Directory-level changes need a full rescan.
+        invalidateIndex();
+      }
+      if (watchTimer) clearTimeout(watchTimer);
+      watchTimer = setTimeout(() => void applyWatchBatch(root), WATCH_DEBOUNCE_MS);
+    });
+    dirWatcher.on("error", () => {
+      stopWatcher();
+      invalidateIndex();
+    });
+  } catch {
+    // Recursive watching is not available on every platform; TTL refresh still works.
+    dirWatcher = null;
+  }
+}
+
+async function applyWatchBatch(root: string): Promise<void> {
+  watchTimer = null;
+  if (!videoIndex || indexRoot !== root) {
+    pendingWatchPaths.clear();
+    return;
+  }
+  const paths = [...pendingWatchPaths];
+  pendingWatchPaths.clear();
+  for (const rel of paths) {
+    const abs = path.resolve(root, ...rel.split("/"));
+    if (abs !== root && !abs.startsWith(root + path.sep)) continue;
+    const item = itemFromAbs(root, abs);
+    const idx = videoIndex.findIndex((entry) => entry.path === rel);
+    if (item) {
+      if (idx >= 0) videoIndex[idx] = item;
+      else videoIndex.push(item);
+    } else if (idx >= 0) {
+      videoIndex.splice(idx, 1);
+    }
+  }
+  videoIndex.sort((a, b) => b.mtime - a.mtime);
+  indexAt = Date.now();
+}
+
+async function scanVideos(force = false): Promise<LocalVideoItem[]> {
+  const root = getVideoRoot();
+  const now = Date.now();
+  if (
+    !force &&
+    videoIndex &&
+    indexRoot === root &&
+    now - indexAt < INDEX_TTL_MS
+  ) {
+    return videoIndex;
+  }
+  if (scanInflight) return scanInflight;
+  scanInflight = (async () => {
+    ensureWatcher(root);
+    const files: LocalVideoItem[] = [];
+    await walkDirectory(root, root, 0, files);
+    files.sort((a, b) => b.mtime - a.mtime);
+    videoIndex = files;
+    indexRoot = root;
+    indexAt = Date.now();
+    return files;
+  })();
+  try {
+    return await scanInflight;
+  } finally {
+    scanInflight = null;
+  }
+}
+
+function naturalCompare(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+function matchesQuery(item: LocalVideoItem, query: string): boolean {
+  if (!query) return true;
+  const haystack = `${item.path} ${item.name}`.toLowerCase();
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((token) => haystack.includes(token));
+}
+
+export async function listLocalVideos(options: {
+  q?: string;
+  dir?: string;
+  page?: number;
+  pageSize?: number;
+}): Promise<{
+  root: string;
+  items: LocalVideoItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}> {
+  const q = (options.q || "").trim();
+  const dir = (options.dir || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const all = await scanVideos();
+  let filtered = q ? all.filter((item) => matchesQuery(item, q)) : all;
+  if (dir) {
+    filtered = filtered.filter((item) => {
+      const slash = item.path.lastIndexOf("/");
+      const itemDir = slash >= 0 ? item.path.slice(0, slash) : "";
+      return itemDir === dir;
+    });
+  }
+  const pageSize = Math.max(1, Math.min(200, options.pageSize || 24));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const page = Math.max(0, Math.min(totalPages - 1, options.page || 0));
+  return {
+    root: getVideoRoot(),
+    items: filtered.slice(page * pageSize, (page + 1) * pageSize),
+    total: filtered.length,
+    page,
+    pageSize,
+    totalPages,
+  };
+}
+
+export async function listSiblingVideos(
+  relPath: string
+): Promise<{ root: string; dir: string; paths: string[] }> {
+  const root = path.resolve(getVideoRoot());
+  const normalized = relPath.replace(/\\/g, "/");
+  const slash = normalized.lastIndexOf("/");
+  const dir = slash >= 0 ? normalized.slice(0, slash) : "";
+  const all = await scanVideos();
+  const paths = all
+    .filter((item) => {
+      const pos = item.path.lastIndexOf("/");
+      return (pos >= 0 ? item.path.slice(0, pos) : "") === dir;
+    })
+    .map((item) => item.path)
+    .sort(naturalCompare);
+  return { root, dir, paths };
+}
+
+function parseMediaInfo(raw: string, size: number): LocalMediaInfo | null {
+  try {
+    const data = JSON.parse(raw);
+    const streams = Array.isArray(data.streams) ? data.streams : [];
+    const video = streams.find((s: any) => s.codec_type === "video");
+    const audio = streams.find((s: any) => s.codec_type === "audio");
+    const format = data.format || {};
+    const duration = Number(format.duration) || 0;
+    const bitrate = Number(format.bit_rate) || 0;
+    return {
+      size,
+      duration,
+      width: Number(video?.width) || 0,
+      height: Number(video?.height) || 0,
+      videoCodec: String(video?.codec_name || ""),
+      audioCodec: String(audio?.codec_name || ""),
+      bitrate: bitrate || (duration > 0 ? Math.round((size * 8) / duration) : 0),
+      format: String(format.format_name || ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function runFfprobe(abs: string, size: number): Promise<LocalMediaInfo | null> {
+  const release = await acquireMediaInfoSlot();
+  try {
+    return await new Promise<LocalMediaInfo | null>((resolve) => {
+      let out = "";
+      let settled = false;
+      const finish = (value: LocalMediaInfo | null) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+      const child = spawn(
+        ffprobeBinary(),
+        [
+          "-v",
+          "error",
+          "-show_entries",
+          "stream=codec_type,codec_name,width,height,bit_rate",
+          "-show_entries",
+          "format=duration,bit_rate,format_name",
+          "-of",
+          "json",
+          abs,
+        ],
+        { stdio: ["ignore", "pipe", "ignore"], windowsHide: true }
+      );
+      const timer = setTimeout(() => {
+        child.kill();
+        finish(null);
+      }, MEDIA_INFO_TIMEOUT_MS);
+      child.stdout.on("data", (chunk) => {
+        out += chunk.toString();
+      });
+      child.on("error", () => finish(null));
+      child.on("close", (code) => finish(code === 0 ? parseMediaInfo(out, size) : null));
+    });
+  } finally {
+    release();
+  }
+}
+
+export async function getLocalMediaInfo(
+  relPath: string
+): Promise<LocalMediaInfo | null> {
+  const abs = resolveLocalVideoPath(relPath);
+  if (!abs) return null;
+  let stat: fs.Stats;
+  try {
+    stat = await fsp.stat(abs);
+    if (!stat.isFile()) return null;
+  } catch {
+    return null;
+  }
+  const key = `${relPath}|${stat.mtimeMs}|${stat.size}`;
+  const cached = mediaInfoCache.get(key);
+  if (cached) return cached;
+  const inflight = mediaInfoInflight.get(key);
+  if (inflight) return inflight;
+
+  const job = (async () => {
+    const probed = await runFfprobe(abs, stat.size);
+    const info: LocalMediaInfo = probed
+      ? probed
+      : {
+          size: stat.size,
+          duration: 0,
+          width: 0,
+          height: 0,
+          videoCodec: "",
+          audioCodec: "",
+          bitrate: 0,
+          format: "",
+        };
+    if (mediaInfoCache.size >= 100) {
+      const oldest = mediaInfoCache.keys().next().value;
+      if (oldest) mediaInfoCache.delete(oldest);
+    }
+    mediaInfoCache.set(key, info);
+    return info;
+  })();
+  mediaInfoInflight.set(key, job);
+  try {
+    return await job;
+  } finally {
+    mediaInfoInflight.delete(key);
+  }
+}
+
+export async function serveLocalMediaInfo(
+  res: Response,
+  relPath: string
+): Promise<void> {
+  const info = await getLocalMediaInfo(relPath);
+  if (!info) {
+    res.status(404).json({ error: "无法读取视频信息" });
+    return;
+  }
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.json(info);
+}
+
+export function resolveLocalVideoPath(relPath: string): string | null {
+  if (!relPath || relPath.includes("\0")) return null;
+  const normalized = relPath.replace(/\\/g, "/");
+  const segments = normalized.split("/");
+  if (segments.some((seg) => seg === ".." || seg === "." || !seg)) return null;
+  if (path.isAbsolute(normalized)) return null;
+  const root = path.resolve(getVideoRoot());
+  const abs = path.resolve(root, ...segments);
+  if (abs !== root && !abs.startsWith(root + path.sep)) return null;
+  return abs;
+}
+
+export function getLocalVideoContentType(relPath: string): string {
+  const ext = path.extname(relPath).toLowerCase().slice(1);
+  return MIME_TYPES[ext] || "application/octet-stream";
+}
+
+function mediaValidators(size: number, mtimeMs: number) {
+  return {
+    etag: `W/"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`,
+    lastModified: new Date(mtimeMs).toUTCString(),
+  };
+}
+
+function isNotModified(
+  req: Request,
+  etag: string,
+  lastModified: string,
+  mtimeMs: number
+): boolean {
+  const inm = req.get("if-none-match");
+  if (inm) {
+    return inm
+      .split(",")
+      .map((value) => value.trim())
+      .some((value) => value === "*" || value === etag);
+  }
+  const ims = req.get("if-modified-since");
+  if (ims) {
+    const since = Date.parse(ims);
+    if (Number.isFinite(since) && Math.floor(mtimeMs / 1000) * 1000 <= since) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function acquireStreamSlot(): (() => void) | null {
+  if (activeStreams >= MAX_ACTIVE_STREAMS) return null;
+  activeStreams += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeStreams -= 1;
+  };
+}
+
+function pipeWithRelease(
+  stream: fs.ReadStream,
+  req: Request,
+  res: Response,
+  release: () => void
+): void {
+  let done = false;
+  const cleanup = () => {
+    if (done) return;
+    done = true;
+    release();
+  };
+  res.on("close", cleanup);
+  res.on("finish", cleanup);
+  req.on("close", cleanup);
+  stream.on("error", () => {
+    cleanup();
+    res.destroy();
+  });
+  stream.pipe(res);
+}
+
+/** HEAD response with the same validators as the stream endpoint. */
+export async function headLocalVideo(
+  req: Request,
+  res: Response,
+  relPath: string
+): Promise<void> {
+  const abs = resolveLocalVideoPath(relPath);
+  if (!abs) {
+    res.status(400).end();
+    return;
+  }
+  let size: number;
+  let mtimeMs: number;
+  try {
+    const stat = await fsp.stat(abs);
+    if (!stat.isFile()) throw new Error("Not a file");
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
+  } catch {
+    res.status(404).end();
+    return;
+  }
+  const { etag, lastModified } = mediaValidators(size, mtimeMs);
+  res.setHeader("Content-Type", getLocalVideoContentType(relPath));
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("ETag", etag);
+  res.setHeader("Last-Modified", lastModified);
+  if (isNotModified(req, etag, lastModified, mtimeMs)) {
+    res.status(304).end();
+    return;
+  }
+  res.setHeader("Content-Length", String(size));
+  res.status(200).end();
+}
+
+/** Streams a local video file with byte-range support for browser seeking. */
+export async function serveLocalVideo(
+  req: Request,
+  res: Response,
+  relPath: string
+): Promise<void> {
+  const abs = resolveLocalVideoPath(relPath);
+  if (!abs) {
+    res.status(400).json({ error: "无效的视频路径" });
+    return;
+  }
+
+  let size: number;
+  let mtimeMs: number;
+  try {
+    const stat = await fsp.stat(abs);
+    if (!stat.isFile()) throw new Error("Not a file");
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
+  } catch {
+    res.status(404).json({ error: "视频文件不存在" });
+    return;
+  }
+
+  const release = acquireStreamSlot();
+  if (!release) {
+    res.status(503).json({ error: "同时播放的视频太多，请稍后再试" });
+    return;
+  }
+
+  const { etag, lastModified } = mediaValidators(size, mtimeMs);
+  res.setHeader("Content-Type", getLocalVideoContentType(relPath));
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("ETag", etag);
+  res.setHeader("Last-Modified", lastModified);
+
+  const rangeHeader = req.get("range");
+  if (!rangeHeader && isNotModified(req, etag, lastModified, mtimeMs)) {
+    release();
+    res.status(304).end();
+    return;
+  }
+
+  if (rangeHeader) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!match) {
+      res.setHeader("Content-Range", `bytes */${size}`);
+      release();
+      res.status(416).end();
+      return;
+    }
+    let start: number;
+    let end: number;
+    if (match[1] === "" && match[2] !== "") {
+      const suffix = Math.min(size, parseInt(match[2], 10));
+      if (!Number.isFinite(suffix) || suffix <= 0) {
+        release();
+        res.status(416).end();
+        return;
+      }
+      start = Math.max(0, size - suffix);
+      end = size - 1;
+    } else {
+      start = parseInt(match[1] || "0", 10);
+      end = match[2] ? parseInt(match[2], 10) : size - 1;
+      if (
+        !Number.isFinite(start) ||
+        !Number.isFinite(end) ||
+        start > end ||
+        start >= size
+      ) {
+        res.setHeader("Content-Range", `bytes */${size}`);
+        release();
+        res.status(416).end();
+        return;
+      }
+      end = Math.min(end, size - 1);
+    }
+    res.status(206);
+    res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
+    res.setHeader("Content-Length", String(end - start + 1));
+    // Larger chunks keep high-bitrate local files smooth while seeking/playing.
+    const stream = fs.createReadStream(abs, {
+      start,
+      end,
+      highWaterMark: 1024 * 1024,
+    });
+    pipeWithRelease(stream, req, res, release);
+    return;
+  }
+
+  res.setHeader("Content-Length", String(size));
+  const stream = fs.createReadStream(abs, { highWaterMark: 1024 * 1024 });
+  pipeWithRelease(stream, req, res, release);
+}
+
+/** Extracts one frame with ffmpeg and caches it by file identity (path + mtime + size). */
+async function generateThumbnail(
+  abs: string,
+  relPath: string,
+  mtimeMs: number,
+  size: number
+): Promise<string | null> {
+  const key = crypto
+    .createHash("sha256")
+    .update(`thumb-v2|${relPath}|${mtimeMs}|${size}`)
+    .digest("hex");
+  const target = path.join(THUMB_DIR, `${key}.jpg`);
+  if (exists(target)) return target;
+
+  const inflight = thumbInflight.get(target);
+  if (inflight) return inflight;
+
+  const job = (async () => {
+    const release = await acquireThumbSlot();
+    try {
+      fs.mkdirSync(THUMB_DIR, { recursive: true });
+      for (const offset of ["3", "0"]) {
+        const tmp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp.jpg`;
+        const args = [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-ss",
+          offset,
+          "-i",
+          abs,
+          "-frames:v",
+          "1",
+          "-vf",
+          "scale=960:-2:flags=lanczos",
+          "-q:v",
+          "2",
+          "-y",
+          tmp,
+        ];
+        const ok = await new Promise<boolean>((resolve) => {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          let settled = false;
+          const finish = (value: boolean) => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            resolve(value);
+          };
+          const child = spawn(ffmpegBinary(), args, {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          timer = setTimeout(() => {
+            child.kill();
+            finish(false);
+          }, THUMB_TIMEOUT_MS);
+          child.on("error", () => finish(false));
+          child.on("close", (code) => {
+            if (code === 0 && exists(tmp)) {
+              try {
+                fs.renameSync(tmp, target);
+                finish(true);
+              } catch {
+                finish(false);
+              }
+            } else {
+              finish(false);
+            }
+          });
+        });
+        if (ok) return target;
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          // Temp file may already be gone.
+        }
+      }
+      return null;
+    } finally {
+      release();
+    }
+  })();
+
+  thumbInflight.set(target, job);
+  try {
+    return await job;
+  } finally {
+    thumbInflight.delete(target);
+  }
+}
+
+/** Serves a cached (or freshly generated) JPEG thumbnail for a local video. */
+export async function serveLocalThumbnail(
+  _req: Request,
+  res: Response,
+  relPath: string
+): Promise<void> {
+  const abs = resolveLocalVideoPath(relPath);
+  if (!abs) {
+    res.status(400).json({ error: "无效的视频路径" });
+    return;
+  }
+
+  let mtimeMs: number;
+  let size: number;
+  try {
+    const stat = await fsp.stat(abs);
+    if (!stat.isFile()) throw new Error("Not a file");
+    mtimeMs = stat.mtimeMs;
+    size = stat.size;
+  } catch {
+    res.status(404).end();
+    return;
+  }
+
+  const thumb = await generateThumbnail(abs, relPath, mtimeMs, size);
+  if (!thumb) {
+    res.status(404).end();
+    return;
+  }
+
+  res.setHeader("Content-Type", "image/jpeg");
+  res.setHeader("Cache-Control", "public, max-age=86400, immutable");
+  res.sendFile(thumb);
+}

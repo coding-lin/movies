@@ -1,7 +1,7 @@
 {
-  "name": "101Movies - Stream Movies & TV Shows",
-  "short_name": "101Movies",
-  "description": "A sleek, dark-mode movie & TV streaming web app optimized for Smart TVs and modern browsers.",
+  "name": "本地视频",
+  "short_name": "本地视频",
+  "description": "从本机读取并播放视频的离线播放器。",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#000000",
