@@ -6,6 +6,7 @@
 
 - **本地目录扫描**：递归扫描指定目录，自动索引视频文件；目录变更时增量更新
 - **本地播放**：HTTP Range 流式读取，支持拖动进度条、全屏、音量、倍速；读取块 1MB、`preload="auto"`
+- **播放器皮肤**：界面用 Artplayer（倍速、画面比例、镜像、关灯、画中画、网页全屏、移动端手势），按路由懒加载，首页不下载播放器代码
 - **视频缩略图**：用 ffmpeg 抽取约 10% 时长处的画面（避开片头卡），960px 宽 JPEG 并缓存；失败时回退到图标
 - **继续观看**：记录播放进度，首页显示续播卡片；播放结束自动清除记录
 - **播放偏好**：音量、静音、倍速会保存并在下次打开视频时恢复
@@ -80,6 +81,8 @@ npm test
 | `F` | 全屏 / 退出全屏 |
 | `Esc` | 返回列表 |
 
+Artplayer 自带的快捷键已关闭（`hotkey: false`），键盘只由页面这一套处理，避免一次按键触发两次。
+
 ## 本地接口
 
 | 接口 | 说明 |
@@ -109,7 +112,8 @@ src/server/localGuard.ts          Host / Origin 守卫，拦截 DNS rebinding �
 src/server/localVideoService.ts   扫描索引、流媒体、缩略图、媒体信息
 src/pages/LocalBrowse.ts          本地视频列表与继续观看
 src/pages/Search.ts               本地文件名 / 路径搜索
-src/pages/LocalPlayer.ts          播放器、进度、偏好、上下集
+src/pages/LocalPlayer.ts          播放器页面、进度、偏好、上下集
+src/players/                      Artplayer 适配层，只暴露原生 video 元素
 src/localApi.ts                   前端本地 API 封装
 src/localPlayback.ts              播放进度与偏好存储
 tests/                            node:test 单元测试

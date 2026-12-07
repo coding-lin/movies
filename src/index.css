@@ -1579,10 +1579,21 @@ html.ios-standalone .modal-backdrop {
   padding: 18px 24px 24px;
 }
 
-.local-video {
+/* Artplayer overwrites its mount point, so it gets a stage of its own and the
+   page keeps control of the outer box. */
+.local-player-stage {
   width: 100%;
   height: 100%;
-  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.local-player-stage > .art-video-player {
+  width: 100%;
+  height: 100%;
+}
+
+.local-player-stage > .art-video-player video {
   object-fit: contain;
   background: #000;
 }
@@ -1604,6 +1615,10 @@ html.ios-standalone .modal-backdrop {
   font-size: 14px;
   color: rgba(255, 255, 255, 0.72);
   text-align: center;
+  /* Above the players' own layers (Artplayer goes up to 50) so an error is
+     readable instead of being buried under a backdrop. */
+  z-index: 60;
+  pointer-events: none;
 }
 
 .local-player-status[hidden] {

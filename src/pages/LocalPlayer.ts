@@ -15,6 +15,7 @@ import {
   savePlaybackPrefs,
   saveProgress,
 } from "../localPlayback";
+import { createPlayer, type PlayerHandle } from "../players";
 import { navigate } from "../router";
 import { escapeHtml } from "../utils";
 import type { ViewCleanup } from "./LocalBrowse";
@@ -25,8 +26,6 @@ export function mountLocalPlayer(
 ): ViewCleanup {
   const relPath = decodeLocalPlayerPath(encodedPath);
   const fileName = relPath.split("/").pop() || relPath;
-  const slash = relPath.lastIndexOf("/");
-  const dirName = slash >= 0 ? relPath.slice(0, slash) : "";
   const ac = new AbortController();
   const { signal } = ac;
 
@@ -63,30 +62,24 @@ export function mountLocalPlayer(
 
   const wrap = document.createElement("div");
   wrap.className = "local-player-wrap";
-  const video = document.createElement("video");
-  video.className = "local-video";
-  video.controls = true;
-  video.playsInline = true;
-  // Buffer ahead from the local disk so playback starts fast and stays smooth.
-  video.preload = "auto";
-  video.poster = localVideoThumbUrl(relPath);
-  video.setAttribute("playsinline", "");
 
-  const prefs = getPlaybackPrefs();
-  video.volume = prefs.volume;
-  video.muted = prefs.muted;
-  video.playbackRate = prefs.playbackRate;
-
-  wrap.appendChild(video);
+  // Artplayer replaces the mount point's entire HTML, so the player gets its own
+  // stage and the loading/error overlay stays outside as a sibling.
+  const stage = document.createElement("div");
+  stage.className = "local-player-stage";
 
   const status = document.createElement("div");
   status.className = "local-player-status";
   status.textContent = "正在加载本地视频…";
-  wrap.appendChild(status);
 
   shell.append(header, wrap);
+  wrap.append(stage, status);
   container.replaceChildren(shell);
 
+  const prefs = getPlaybackPrefs();
+  let handle: PlayerHandle | null = null;
+  let video: HTMLVideoElement | null = null;
+  let disposed = false;
   let root = "";
   let savedTime = 0;
   let siblings: string[] = [];
@@ -95,6 +88,7 @@ export function mountLocalPlayer(
   let lastSaved = 0;
 
   function saveCurrentProgress() {
+    if (!video) return;
     if (!Number.isFinite(video.currentTime) || video.currentTime <= 0) return;
     const duration = Number.isFinite(video.duration) ? video.duration : 0;
     if (duration > 0 && video.currentTime >= duration - 2) {
@@ -105,9 +99,11 @@ export function mountLocalPlayer(
   }
 
   function queuePrefsSave() {
+    if (!video) return;
     if (prefsTimer) clearTimeout(prefsTimer);
     prefsTimer = setTimeout(() => {
       prefsTimer = null;
+      if (!video) return;
       savePlaybackPrefs({
         volume: video.volume,
         muted: video.muted,
@@ -121,6 +117,7 @@ export function mountLocalPlayer(
    * destroy(), so without this the last write could be up to 3s stale.
    */
   function flushPlaybackState() {
+    if (!video) return;
     saveCurrentProgress();
     if (prefsTimer) {
       clearTimeout(prefsTimer);
@@ -134,6 +131,7 @@ export function mountLocalPlayer(
   }
 
   function applyPrefs() {
+    if (!video) return;
     video.volume = prefs.volume;
     video.muted = prefs.muted;
     video.playbackRate = prefs.playbackRate;
@@ -190,45 +188,66 @@ export function mountLocalPlayer(
   prevBtn.addEventListener("click", () => goToEpisode(-1), { signal });
   nextBtn.addEventListener("click", () => goToEpisode(1), { signal });
 
-  video.addEventListener(
-    "loadedmetadata",
-    () => {
-      status.hidden = true;
-      applyPrefs();
-      if (
-        metaLine &&
-        metaLine.textContent === "正在读取文件信息…" &&
-        video.videoWidth > 0
-      ) {
-        metaLine.textContent = `${video.videoWidth}×${video.videoHeight} · 浏览器解码`;
-      }
-      if (
-        savedTime > 1 &&
-        Number.isFinite(video.duration) &&
-        savedTime < video.duration - 5
-      ) {
-        try {
-          video.currentTime = savedTime;
-        } catch {
-          // Some codecs do not allow seeking before playback starts.
+  /** Everything that needs the real media element, wired once it exists. */
+  function wire(media: HTMLVideoElement) {
+    media.addEventListener(
+      "loadedmetadata",
+      () => {
+        applyPrefs();
+        if (
+          metaLine &&
+          metaLine.textContent === "正在读取文件信息…" &&
+          media.videoWidth > 0
+        ) {
+          metaLine.textContent = `${media.videoWidth}×${media.videoHeight} · 浏览器解码`;
         }
-      }
-      void video.play().catch(() => {});
-    },
-    { signal }
-  );
+        if (
+          savedTime > 1 &&
+          Number.isFinite(media.duration) &&
+          savedTime < media.duration - 5
+        ) {
+          try {
+            media.currentTime = savedTime;
+          } catch {
+            // Some codecs do not allow seeking before playback starts.
+          }
+        }
+        void media.play().catch(() => {});
+      },
+      { signal }
+    );
 
-  video.addEventListener(
-    "error",
-    () => {
-      status.hidden = false;
-      status.innerHTML = `<strong>无法播放这个文件</strong><span>浏览器可能不支持该视频编码（例如 MKV/AVI 内的部分编码）。可尝试 MP4（H.264）文件，或检查文件格式。</span>`;
-    },
-    { signal }
-  );
+    media.addEventListener(
+      "error",
+      () => {
+        status.hidden = false;
+        status.innerHTML = `<strong>无法播放这个文件</strong><span>浏览器可能不支持该视频编码（例如 MKV/AVI 内的部分编码）。可尝试 MP4（H.264）文件，或检查文件格式。</span>`;
+      },
+      { signal }
+    );
 
-  video.addEventListener("volumechange", queuePrefsSave, { signal });
-  video.addEventListener("ratechange", queuePrefsSave, { signal });
+    media.addEventListener("volumechange", queuePrefsSave, { signal });
+    media.addEventListener("ratechange", queuePrefsSave, { signal });
+
+    media.addEventListener(
+      "timeupdate",
+      () => {
+        const now = Date.now();
+        if (now - lastSaved < 3000) return;
+        lastSaved = now;
+        saveCurrentProgress();
+      },
+      { signal }
+    );
+
+    media.addEventListener(
+      "ended",
+      () => {
+        clearProgress(root, relPath);
+      },
+      { signal }
+    );
+  }
 
   // pagehide covers closing/reloading the tab (including bfcache navigation),
   // visibilitychange covers mobile backgrounding and app switching.
@@ -237,25 +256,6 @@ export function mountLocalPlayer(
     "visibilitychange",
     () => {
       if (document.visibilityState === "hidden") flushPlaybackState();
-    },
-    { signal }
-  );
-
-  video.addEventListener(
-    "timeupdate",
-    () => {
-      const now = Date.now();
-      if (now - lastSaved < 3000) return;
-      lastSaved = now;
-      saveCurrentProgress();
-    },
-    { signal }
-  );
-
-  video.addEventListener(
-    "ended",
-    () => {
-      clearProgress(root, relPath);
     },
     { signal }
   );
@@ -271,6 +271,7 @@ export function mountLocalPlayer(
       }
       const target = e.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return;
+      if (!video) return;
       if (e.key === " " || e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (video.paused) void video.play().catch(() => {});
@@ -301,24 +302,63 @@ export function mountLocalPlayer(
   );
 
   void (async () => {
+    // Resolve the resume point before the player loads, so the first metadata
+    // event can seek instead of the video starting from zero and jumping.
     try {
       root = (await localApi.getConfig()).root;
     } catch {
       // Playback works even if config cannot be read.
     }
+    if (disposed) return;
     savedTime = getProgress(root, relPath);
-    video.src = localVideoStreamUrl(relPath);
-  })();
 
-  void loadEpisodes();
-  void loadMediaInfo();
+    try {
+      handle = await createPlayer({
+        container: stage,
+        url: localVideoStreamUrl(relPath),
+        poster: localVideoThumbUrl(relPath),
+        prefs,
+      });
+    } catch (err) {
+      if (!disposed) {
+        status.hidden = false;
+        status.innerHTML = `<strong>播放器加载失败</strong><span>${escapeHtml(
+          err instanceof Error ? err.message : String(err)
+        )}</span>`;
+      }
+      return;
+    }
+    if (disposed) {
+      handle.destroy();
+      handle = null;
+      return;
+    }
+
+    video = handle.video;
+    wire(video);
+    // Artplayer draws its own loading state, so the page's overlay is only
+    // needed until the player exists, and again if playback fails.
+    status.hidden = true;
+    void loadEpisodes();
+    void loadMediaInfo();
+  })();
 
   return {
     destroy() {
+      disposed = true;
       flushPlaybackState();
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
+      if (video) {
+        try {
+          video.pause();
+        } catch {
+          // The element may already be detached by the player's teardown.
+        }
+      }
+      if (handle) {
+        handle.destroy();
+        handle = null;
+      }
+      video = null;
       ac.abort();
       container.replaceChildren();
     },
