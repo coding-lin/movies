@@ -106,7 +106,19 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    // Vite puts content-hashed bundles in dist/assets, so those can be cached
+    // forever; everything else keeps the default revalidating behaviour because
+    // index.html must pick up a new hashed name after every build.
+    const assetDir = path.join(distPath, "assets") + path.sep;
+    app.use(
+      express.static(distPath, {
+        setHeaders(res, filePath) {
+          if (filePath.startsWith(assetDir)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          }
+        },
+      })
+    );
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
