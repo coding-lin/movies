@@ -1,7 +1,6 @@
 import "dotenv/config";
 import express from "express";
 import path from "node:path";
-import { createServer as createViteServer } from "vite";
 import {
   getVideoRoot,
   headLocalVideo,
@@ -14,6 +13,14 @@ import {
 } from "./src/server/localVideoService";
 
 /**
+ * Dev mode starts the Vite middleware; everything else serves the built dist.
+ * Decided by `--dev` or NODE_ENV=development so that a plain `npm start`
+ * (which sets neither) still runs in production instead of silently booting Vite.
+ */
+const isDev =
+  process.env.NODE_ENV === "development" || process.argv.includes("--dev");
+
+/**
  * Local-only server. No remote APIs, no TMDB/VOD/danmu/sync endpoints.
  * It only serves the app shell and streams video files from this computer.
  */
@@ -21,6 +28,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
+  app.disable("x-powered-by");
   app.use(express.json());
 
   app.get("/api/local/config", (_req, res) => {
@@ -85,7 +93,9 @@ async function startServer() {
     void serveLocalThumbnail(req, res, relPath);
   });
 
-  if (process.env.NODE_ENV !== "production") {
+  if (isDev) {
+    // Imported lazily so a production install never needs vite on disk.
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",

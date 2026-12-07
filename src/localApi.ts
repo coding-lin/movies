@@ -25,6 +25,10 @@ export interface LocalVideoListResponse {
   page: number;
   pageSize: number;
   totalPages: number;
+  /** True when the directory holds more videos than one scan indexes. */
+  truncated: boolean;
+  /** The scan cap reported by the server, so the UI never hard-codes it. */
+  limit: number;
 }
 
 export function localVideoStreamUrl(relPath: string): string {

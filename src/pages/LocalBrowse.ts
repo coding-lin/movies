@@ -37,6 +37,8 @@ export function mountLocalBrowse(
   let page = 0;
   let totalPages = 1;
   let total = 0;
+  let truncated = false;
+  let scanLimit = 0;
   let root = "";
   let items: LocalVideoItem[] = [];
   let loading = true;
@@ -196,6 +198,10 @@ export function mountLocalBrowse(
 
   const stage = document.createElement("div");
   stage.className = "browse-stage local-stage";
+  const scanNote = document.createElement("p");
+  scanNote.className = "local-scan-note";
+  scanNote.setAttribute("role", "status");
+  scanNote.hidden = true;
   const continueSection = document.createElement("section");
   continueSection.className = "local-continue";
   continueSection.hidden = true;
@@ -222,7 +228,7 @@ export function mountLocalBrowse(
   countLabel.className = "local-count-label";
   pagination.append(prevBtn, pageLabel, nextBtn, countLabel);
 
-  shell.append(topBar, dirPanel, stage, pagination);
+  shell.append(topBar, scanNote, dirPanel, stage, pagination);
   container.replaceChildren(shell);
 
   function renderContinueWatching() {
@@ -345,7 +351,20 @@ export function mountLocalBrowse(
     prevBtn.disabled = loading || page <= 0;
     nextBtn.disabled = loading || page >= totalPages - 1;
     pageLabel.textContent = `第 ${page + 1} / ${totalPages} 页`;
-    countLabel.textContent = total > 0 ? `共 ${total} 个视频` : "";
+    // Never claim a total we did not actually index.
+    countLabel.textContent =
+      total <= 0
+        ? ""
+        : truncated && !query
+          ? `已索引 ${total} 个视频`
+          : `共 ${total} 个视频`;
+    if (truncated && !loading) {
+      const cap = scanLimit || 20000;
+      scanNote.textContent =
+        `列表只包含最新的 ${cap} 个视频。视频目录里的文件数超过单次扫描上限，` +
+        `更早的文件没有被索引。把「视频目录」指向更具体的子文件夹，就能完整浏览这一部分。`;
+    }
+    scanNote.hidden = loading || !truncated;
   }
 
   async function loadVideos() {
@@ -377,12 +396,15 @@ export function mountLocalBrowse(
       total = data.total;
       totalPages = data.totalPages;
       page = data.page;
+      truncated = Boolean(data.truncated);
+      scanLimit = data.limit || 0;
     } catch (err: any) {
       if (signal.aborted || currentRequest !== requestId) return;
       if (err?.name === "AbortError") return;
       items = [];
       total = 0;
       totalPages = 1;
+      truncated = false;
       error = err?.message || "扫描本地视频失败";
     } finally {
       if (!signal.aborted && currentRequest === requestId) {

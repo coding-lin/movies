@@ -21,7 +21,6 @@ const VIDEO_EXTENSIONS = new Set([
   ".ogv",
   ".vob",
   ".ts",
-  ".m3u8",
 ]);
 
 const MIME_TYPES: Record<string, string> = {
@@ -39,7 +38,6 @@ const MIME_TYPES: Record<string, string> = {
   ogv: "video/ogg",
   vob: "video/mp2p",
   ts: "video/mp2t",
-  m3u8: "application/vnd.apple.mpegurl",
 };
 
 const CONFIG_FILE = path.resolve(process.cwd(), ".local/video-dir.json");
@@ -90,6 +88,8 @@ let rootOverride: string | null = null;
 let videoIndex: LocalVideoItem[] | null = null;
 let indexRoot = "";
 let indexAt = 0;
+/** True when the last scan stopped at MAX_FILES before visiting the whole tree. */
+let indexTruncated = false;
 let scanInflight: Promise<LocalVideoItem[]> | null = null;
 let dirWatcher: fs.FSWatcher | null = null;
 let watchedRoot = "";
@@ -214,13 +214,19 @@ function toRelativePath(root: string, abs: string): string {
   return path.relative(root, abs).split(path.sep).join("/");
 }
 
+/** Mutable state shared across the recursive walk, so the cap is reported once. */
+interface ScanState {
+  files: LocalVideoItem[];
+  truncated: boolean;
+}
+
 async function walkDirectory(
   dir: string,
   root: string,
   depth: number,
-  files: LocalVideoItem[]
+  state: ScanState
 ): Promise<void> {
-  if (depth > MAX_SCAN_DEPTH || files.length >= MAX_FILES) return;
+  if (depth > MAX_SCAN_DEPTH || state.truncated) return;
   let entries: import("node:fs").Dirent[];
   try {
     entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -228,17 +234,18 @@ async function walkDirectory(
     return;
   }
   for (const entry of entries) {
+    if (state.truncated) return;
     if (entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
     const abs = path.join(dir, entry.name);
     try {
       if (entry.isDirectory()) {
-        await walkDirectory(abs, root, depth + 1, files);
+        await walkDirectory(abs, root, depth + 1, state);
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (!VIDEO_EXTENSIONS.has(ext)) continue;
         const stat = await fsp.stat(abs);
         const rel = toRelativePath(root, abs);
-        files.push({
+        state.files.push({
           id: Buffer.from(rel, "utf8").toString("base64url"),
           path: rel,
           name: entry.name,
@@ -246,7 +253,10 @@ async function walkDirectory(
           size: stat.size,
           mtime: stat.mtimeMs,
         });
-        if (files.length >= MAX_FILES) return;
+        if (state.files.length >= MAX_FILES) {
+          state.truncated = true;
+          return;
+        }
       }
     } catch {
       // Unreadable entries are skipped; a single bad file should not break the library.
@@ -277,6 +287,7 @@ function itemFromAbs(root: string, abs: string): LocalVideoItem | null {
 function invalidateIndex(): void {
   videoIndex = null;
   indexAt = 0;
+  indexTruncated = false;
   pendingWatchPaths.clear();
   if (watchTimer) {
     clearTimeout(watchTimer);
@@ -349,6 +360,10 @@ async function applyWatchBatch(root: string): Promise<void> {
     }
   }
   videoIndex.sort((a, b) => b.mtime - a.mtime);
+  if (videoIndex.length > MAX_FILES) {
+    videoIndex.length = MAX_FILES;
+    indexTruncated = true;
+  }
   indexAt = Date.now();
 }
 
@@ -366,13 +381,14 @@ async function scanVideos(force = false): Promise<LocalVideoItem[]> {
   if (scanInflight) return scanInflight;
   scanInflight = (async () => {
     ensureWatcher(root);
-    const files: LocalVideoItem[] = [];
-    await walkDirectory(root, root, 0, files);
-    files.sort((a, b) => b.mtime - a.mtime);
-    videoIndex = files;
+    const state: ScanState = { files: [], truncated: false };
+    await walkDirectory(root, root, 0, state);
+    state.files.sort((a, b) => b.mtime - a.mtime);
+    videoIndex = state.files;
     indexRoot = root;
     indexAt = Date.now();
-    return files;
+    indexTruncated = state.truncated;
+    return state.files;
   })();
   try {
     return await scanInflight;
@@ -407,6 +423,10 @@ export async function listLocalVideos(options: {
   page: number;
   pageSize: number;
   totalPages: number;
+  /** Set when the directory holds more videos than one scan can index. */
+  truncated: boolean;
+  /** The cap that was hit, so the client does not hard-code it. */
+  limit: number;
 }> {
   const q = (options.q || "").trim();
   const dir = (options.dir || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -429,6 +449,8 @@ export async function listLocalVideos(options: {
     page,
     pageSize,
     totalPages,
+    truncated: indexTruncated,
+    limit: MAX_FILES,
   };
 }
 

@@ -3,20 +3,6 @@ import * as esbuild from "esbuild";
 import ts from "typescript";
 import { defineConfig, Plugin } from "vite";
 
-const VOD_API_VERSION = "15";
-const TMDB_DETAILS_VERSION = "8";
-
-function vodApiVersionHtmlPlugin(): Plugin {
-  return {
-    name: "vod-api-version-html",
-    transformIndexHtml(html) {
-      return html
-        .replace(/__VOD_API_VERSION__/g, VOD_API_VERSION)
-        .replace(/__TMDB_DETAILS_VERSION__/g, TMDB_DETAILS_VERSION);
-    },
-  };
-}
-
 // NOTE: DO NOT remove or switch to native <script type="module">. Samsung Tizen 4.0
 // (Chromium 56) rejects modern module scripts/crossorigin attributes and requires a classic deferred IIFE.
 function tizenClassicBundlePlugin(): Plugin {
@@ -68,11 +54,7 @@ function tizenEs5DownlevelPlugin(): Plugin {
 
 export default defineConfig(() => {
   return {
-    define: {
-      __VOD_API_VERSION__: JSON.stringify(VOD_API_VERSION),
-      __TMDB_DETAILS_VERSION__: JSON.stringify(TMDB_DETAILS_VERSION),
-    },
-    plugins: [vodApiVersionHtmlPlugin(), tizenEs5DownlevelPlugin(), tizenClassicBundlePlugin()],
+    plugins: [tizenEs5DownlevelPlugin(), tizenClassicBundlePlugin()],
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "."),

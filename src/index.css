@@ -1078,6 +1078,23 @@ html.ios-standalone .modal-backdrop {
   color: rgba(255, 255, 255, 0.42);
 }
 
+.local-scan-note {
+  flex-shrink: 0;
+  margin: 0 24px 8px;
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid rgba(255, 255, 255, 0.5);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.74);
+}
+
+.local-scan-note[hidden] {
+  display: none;
+}
+
 .local-dir-panel {
   flex-shrink: 0;
   display: flex;
@@ -1621,6 +1638,10 @@ html.ios-standalone .modal-backdrop {
   }
 
   .local-dir-panel {
+    margin: 0 16px 8px;
+  }
+
+  .local-scan-note {
     margin: 0 16px 8px;
   }
 
