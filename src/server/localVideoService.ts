@@ -46,6 +46,9 @@ const CONFIG_FILE = path.resolve(process.cwd(), ".local/video-dir.json");
 const THUMB_DIR = path.resolve(process.cwd(), ".local/thumbs");
 const THUMB_CONCURRENCY = 2;
 const THUMB_TIMEOUT_MS = 15000;
+const THUMB_PROBE_TIMEOUT_MS = 8000;
+// Flat frames (title cards, fades, solid colour) compress far below this; real scenes do not.
+const THUMB_ACCEPT_BYTES = 12_000;
 const INDEX_TTL_MS = 60_000;
 const WATCH_DEBOUNCE_MS = 200;
 const MAX_ACTIVE_STREAMS = 8;
@@ -786,6 +789,90 @@ export async function serveLocalVideo(
   pipeWithRelease(stream, req, res, release);
 }
 
+/** Reads container duration in seconds; resolves null when ffprobe is unavailable. */
+function probeDurationSec(abs: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    let out = "";
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (value: number | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    const child = spawn(
+      ffprobeBinary(),
+      [
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=nw=1:nk=1",
+        abs,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"], windowsHide: true }
+    );
+    timer = setTimeout(() => {
+      child.kill();
+      finish(null);
+    }, THUMB_PROBE_TIMEOUT_MS);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      out += String(chunk);
+    });
+    child.on("error", () => finish(null));
+    child.on("close", () => {
+      const value = Number.parseFloat(out.trim());
+      finish(Number.isFinite(value) && value > 0 ? value : null);
+    });
+  });
+}
+
+/**
+ * Title cards, black fades and "episode 01" cards all sit in the first seconds, so sampling a
+ * fixed offset advertises the wrong frame. Sample ~10% in (capped) and walk backwards as fallback.
+ */
+function thumbnailOffsets(durationSec: number | null): string[] {
+  const wanted: number[] = [];
+  if (durationSec && durationSec > 0) {
+    wanted.push(Math.min(Math.max(durationSec * 0.1, 2), 90));
+  } else {
+    wanted.push(10);
+  }
+  wanted.push(10, 3, 0);
+  const seen = new Set<number>();
+  const offsets: string[] = [];
+  for (const value of wanted) {
+    const rounded = Math.round(value * 100) / 100;
+    if (durationSec && durationSec > 0 && rounded >= durationSec) continue;
+    if (seen.has(rounded)) continue;
+    seen.add(rounded);
+    offsets.push(String(rounded));
+  }
+  return offsets.length > 0 ? offsets : ["0"];
+}
+
+let binaryWarned = false;
+let failureWarned = false;
+
+/** Surfaces a missing ffmpeg once, since every card would otherwise fail silently. */
+function warnMissingBinaryOnce(reason: string): void {
+  if (binaryWarned) return;
+  binaryWarned = true;
+  console.warn(
+    `[thumb] 无法执行 ${ffmpegBinary()}：${reason}。` +
+      `缩略图与媒体信息不可用，请安装 ffmpeg 或在 .env 中设置 FFMPEG_PATH。`
+  );
+}
+
+/** One-time notice for an ffmpeg that runs but fails, so the cause is visible in the log. */
+function warnThumbFailureOnce(reason: string): void {
+  if (failureWarned) return;
+  failureWarned = true;
+  console.warn(`[thumb] 抽帧失败（后续同类失败不再提示）：${reason}`);
+}
+
 /** Extracts one frame with ffmpeg and caches it by file identity (path + mtime + size). */
 async function generateThumbnail(
   abs: string,
@@ -795,7 +882,7 @@ async function generateThumbnail(
 ): Promise<string | null> {
   const key = crypto
     .createHash("sha256")
-    .update(`thumb-v2|${relPath}|${mtimeMs}|${size}`)
+    .update(`thumb-v3|${relPath}|${mtimeMs}|${size}`)
     .digest("hex");
   const target = path.join(THUMB_DIR, `${key}.jpg`);
   if (exists(target)) return target;
@@ -807,7 +894,11 @@ async function generateThumbnail(
     const release = await acquireThumbSlot();
     try {
       fs.mkdirSync(THUMB_DIR, { recursive: true });
-      for (const offset of ["3", "0"]) {
+      const durationSec = await probeDurationSec(abs);
+      // Kept as a fallback so a legitimately dark episode still gets a poster instead of nothing.
+      let bestTmp = "";
+      let bestSize = 0;
+      for (const offset of thumbnailOffsets(durationSec)) {
         const tmp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp.jpg`;
         const args = [
           "-hide_banner",
@@ -836,32 +927,75 @@ async function generateThumbnail(
             resolve(value);
           };
           const child = spawn(ffmpegBinary(), args, {
-            stdio: "ignore",
+            stdio: ["ignore", "ignore", "pipe"],
             windowsHide: true,
+          });
+          let stderr = "";
+          let spawnFailed = false;
+          child.stderr?.on("data", (chunk: Buffer) => {
+            if (stderr.length < 2000) stderr += String(chunk);
           });
           timer = setTimeout(() => {
             child.kill();
             finish(false);
           }, THUMB_TIMEOUT_MS);
-          child.on("error", () => finish(false));
+          child.on("error", (err) => {
+            spawnFailed = true;
+            warnMissingBinaryOnce((err as Error).message);
+            finish(false);
+          });
           child.on("close", (code) => {
-            if (code === 0 && exists(tmp)) {
-              try {
-                fs.renameSync(tmp, target);
-                finish(true);
-              } catch {
-                finish(false);
-              }
-            } else {
-              finish(false);
+            const ok = code === 0 && exists(tmp);
+            // A spawn error already reported the cause; the close event just echoes it.
+            if (!ok && !spawnFailed) {
+              warnThumbFailureOnce(`退出码 ${code}: ${stderr.trim().slice(0, 300)}`);
             }
+            finish(ok);
           });
         });
-        if (ok) return target;
+        if (ok) {
+          let bytes = 0;
+          try {
+            bytes = fs.statSync(tmp).size;
+          } catch {
+            bytes = 0;
+          }
+          if (bytes >= THUMB_ACCEPT_BYTES) {
+            if (bestTmp) {
+              try {
+                fs.unlinkSync(bestTmp);
+              } catch {
+                // Best-effort cleanup of the discarded candidate.
+              }
+            }
+            fs.renameSync(tmp, target);
+            return target;
+          }
+          if (bytes > bestSize) {
+            if (bestTmp) {
+              try {
+                fs.unlinkSync(bestTmp);
+              } catch {
+                // Best-effort cleanup of the previous candidate.
+              }
+            }
+            bestTmp = tmp;
+            bestSize = bytes;
+            continue;
+          }
+        }
         try {
           fs.unlinkSync(tmp);
         } catch {
           // Temp file may already be gone.
+        }
+      }
+      if (bestTmp) {
+        try {
+          fs.renameSync(bestTmp, target);
+          return target;
+        } catch {
+          return null;
         }
       }
       return null;
