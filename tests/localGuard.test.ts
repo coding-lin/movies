@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   createLocalOnlyGuard,
   isAppOrigin,
+  isLanHost,
   isLoopbackHost,
+  isPrivateIPv4,
 } from "../src/server/localGuard";
 
 const PORT = 3000;
@@ -122,4 +124,35 @@ test("guard blocks cross-site initiations reported by the browser", () => {
   const blocked = run({ host: "localhost:3000", "sec-fetch-site": "cross-site" });
   assert.equal(blocked.next, false);
   assert.equal(blocked.status, 403);
+});
+
+test("private IPv4 detection covers Wi-Fi ranges but not public addresses", () => {
+  assert.equal(isPrivateIPv4("192.168.1.23"), true);
+  assert.equal(isPrivateIPv4("10.0.0.5"), true);
+  assert.equal(isPrivateIPv4("172.20.10.2"), true);
+  assert.equal(isPrivateIPv4("172.32.0.1"), false);
+  assert.equal(isPrivateIPv4("8.8.8.8"), false);
+  assert.equal(isPrivateIPv4("192.168.1.999"), false);
+});
+
+test("LAN Hosts are accepted only in explicit LAN mode", () => {
+  assert.equal(isLanHost("192.168.1.23:3000", PORT), true);
+  assert.equal(isLanHost("192.168.1.23:8080", PORT), false);
+  assert.equal(isLanHost("evil.example:3000", PORT), false);
+
+  const guard = createLocalOnlyGuard(PORT, true);
+  const { fake, state } = res();
+  let passed = false;
+  guard(
+    req({ host: "192.168.1.23:3000", origin: "http://192.168.1.23:3000" }),
+    fake,
+    () => {
+      passed = true;
+    }
+  );
+  assert.equal(passed, true);
+  assert.equal(state.status, 0);
+
+  assert.equal(isAppOrigin("http://192.168.1.23:3000", PORT, false), false);
+  assert.equal(isAppOrigin("http://192.168.1.23:3000", PORT, true), true);
 });

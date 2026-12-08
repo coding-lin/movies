@@ -11,6 +11,39 @@ export function escapeHtml(str: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/**
+ * Copies text to the clipboard. `navigator.clipboard` is only exposed in secure
+ * contexts, so opening the app over plain http on a LAN address would otherwise
+ * silently do nothing; the textarea + execCommand path covers that case.
+ * Resolves to whether the copy actually happened.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Permission denied or the document lost focus; fall through.
+  }
+  try {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.position = "fixed";
+    field.style.top = "-1000px";
+    field.style.opacity = "0";
+    document.body.append(field);
+    field.select();
+    field.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    field.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export interface GridLayoutConfig {
   cols: number;
   rows: number;

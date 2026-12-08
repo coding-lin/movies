@@ -1,4 +1,6 @@
 import { icons } from "../icons";
+import { checkVideoCodec } from "../codecSupport";
+import { KEY_PRIORITY, onGlobalKeydown } from "../keyboard";
 import {
   decodeLocalPlayerPath,
   formatFileSize,
@@ -16,6 +18,7 @@ import {
   saveProgress,
 } from "../localPlayback";
 import { createPlayer, type PlayerHandle } from "../players";
+import { createPhoneWatchButton } from "../mobileWatch";
 import { createThemePicker } from "../themePicker";
 import { navigate } from "../router";
 import { escapeHtml } from "../utils";
@@ -68,7 +71,13 @@ export function mountLocalPlayer(
   nextBtn.className = "local-text-btn local-episode-btn";
   nextBtn.innerHTML = `<span>下一集</span>${icons.chevronRight("local-icon-svg")}`;
   nextBtn.disabled = true;
-  actions.append(themePicker.button, episodesBtn, prevBtn, nextBtn);
+  actions.append(
+    createPhoneWatchButton(signal),
+    themePicker.button,
+    episodesBtn,
+    prevBtn,
+    nextBtn
+  );
   header.append(backBtn, titleBox, actions);
 
   const wrap = document.createElement("div");
@@ -82,6 +91,11 @@ export function mountLocalPlayer(
   const status = document.createElement("div");
   status.className = "local-player-status";
   status.textContent = "正在加载本地视频…";
+
+  // Tiny badge shown while a transcoded stream is being prepared.
+  const codecNotice = document.createElement("div");
+  codecNotice.className = "local-codec-badge";
+  codecNotice.hidden = true;
 
   const drawer = document.createElement("aside");
   drawer.className = "local-episodes";
@@ -101,7 +115,7 @@ export function mountLocalPlayer(
   `;
 
   shell.append(header, themePicker.panel, wrap);
-  wrap.append(stage, status, drawer, nextUp);
+  wrap.append(stage, status, codecNotice, drawer, nextUp);
   container.replaceChildren(shell);
 
   const prefs = getPlaybackPrefs();
@@ -188,24 +202,31 @@ export function mountLocalPlayer(
     }
   }
 
-  async function loadMediaInfo() {
+  /** Browser has no decoder for this codec; the stream endpoint serves H.264. */
+  function showTranscodeNotice(label: string) {
+    codecNotice.textContent = "转码模式";
+    codecNotice.title = `视频轨是 ${label} 编码，浏览器无法直接解码。服务端正在提供 H.264 版本，首次播放需要等待转码完成。`;
+    codecNotice.hidden = false;
+  }
+
+  type MediaInfo = Awaited<ReturnType<typeof localApi.mediaInfo>>;
+
+  function renderMediaInfo(info: MediaInfo | null) {
     if (!metaLine) return;
-    try {
-      const info = await localApi.mediaInfo(relPath, signal);
-      if (signal.aborted) return;
-      const parts: string[] = [];
-      if (info.width > 0 && info.height > 0) {
-        parts.push(`${info.width}×${info.height}`);
-      }
-      if (info.videoCodec) parts.push(info.videoCodec.toUpperCase());
-      if (info.audioCodec) parts.push(info.audioCodec.toUpperCase());
-      if (info.bitrate > 0) parts.push(`${(info.bitrate / 1_000_000).toFixed(1)} Mbps`);
-      if (info.duration > 0) parts.push(formatPlaybackTime(info.duration));
-      if (info.size > 0) parts.push(formatFileSize(info.size));
-      metaLine.textContent = parts.length > 0 ? parts.join(" · ") : "文件信息不可用";
-    } catch {
-      if (!signal.aborted) metaLine.textContent = "文件信息不可用";
+    if (!info) {
+      metaLine.textContent = "文件信息不可用";
+      return;
     }
+    const parts: string[] = [];
+    if (info.width > 0 && info.height > 0) {
+      parts.push(`${info.width}×${info.height}`);
+    }
+    if (info.videoCodec) parts.push(info.videoCodec.toUpperCase());
+    if (info.audioCodec) parts.push(info.audioCodec.toUpperCase());
+    if (info.bitrate > 0) parts.push(`${(info.bitrate / 1_000_000).toFixed(1)} Mbps`);
+    if (info.duration > 0) parts.push(formatPlaybackTime(info.duration));
+    if (info.size > 0) parts.push(formatFileSize(info.size));
+    metaLine.textContent = parts.length > 0 ? parts.join(" · ") : "文件信息不可用";
   }
 
   function goToEpisode(delta: number) {
@@ -356,6 +377,18 @@ export function mountLocalPlayer(
       { signal }
     );
 
+    // Once the picture is actually playing the explanation has served its
+    // purpose; a small badge must not sit on top of the video indefinitely.
+    media.addEventListener(
+      "playing",
+      () => {
+        setTimeout(() => {
+          if (!disposed) codecNotice.hidden = true;
+        }, 3000);
+      },
+      { signal }
+    );
+
     media.addEventListener("volumechange", queuePrefsSave, { signal });
     media.addEventListener("ratechange", queuePrefsSave, { signal });
 
@@ -395,67 +428,74 @@ export function mountLocalPlayer(
     { signal }
   );
 
-  window.addEventListener(
-    "keydown",
+  // Player shortcuts outrank spatial navigation. An open overlay (phone
+  // dialog) outranks these, so Escape in the dialog won't navigate away.
+  onGlobalKeydown(
     (e) => {
-      if (document.fullscreenElement) return;
+      if (document.fullscreenElement) return false;
       if (e.key === "Escape") {
-        e.preventDefault();
         // Close the episode drawer before leaving the page.
         if (!drawer.hidden) {
           closeDrawer();
-          return;
+          return true;
         }
         navigate("/");
-        return;
+        return true;
       }
       const target = e.target as HTMLElement | null;
-      if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return;
-      if (!video) return;
+      if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return false;
+      if (!video) return false;
       if (e.key === " " || e.key.toLowerCase() === "k") {
-        e.preventDefault();
         if (video.paused) void video.play().catch(() => {});
         else video.pause();
+        return true;
       } else if (e.key === "ArrowLeft" || e.key.toLowerCase() === "j") {
-        e.preventDefault();
         if (Number.isFinite(video.duration)) {
           video.currentTime = Math.max(0, video.currentTime - 5);
         }
+        return true;
       } else if (e.key === "ArrowRight" || e.key.toLowerCase() === "l") {
-        e.preventDefault();
         if (Number.isFinite(video.duration)) {
           video.currentTime = Math.min(video.duration, video.currentTime + 5);
         }
+        return true;
       } else if (e.key === "PageUp" || e.key.toLowerCase() === "p") {
-        e.preventDefault();
         goToEpisode(-1);
+        return true;
       } else if (e.key === "PageDown" || e.key.toLowerCase() === "n") {
-        e.preventDefault();
         goToEpisode(1);
+        return true;
       } else if (e.key.toLowerCase() === "f") {
-        e.preventDefault();
         if (document.fullscreenElement) void document.exitFullscreen();
         else void wrap.requestFullscreen?.();
+        return true;
       }
+      return false;
     },
-    { signal }
+    KEY_PRIORITY.PLAYER,
+    signal
   );
 
   void (async () => {
-    // Resolve the resume point before the player loads, so the first metadata
-    // event can seek instead of the video starting from zero and jumping.
-    try {
-      root = (await localApi.getConfig()).root;
-    } catch {
-      // Playback works even if config cannot be read.
-    }
+    // Resolve the resume point and the codec before the player loads: a codec
+    // the browser cannot decode has to start on the transcoded URL directly,
+    // otherwise it would show a black frame before the switch could happen.
+    const [configResult, infoResult] = await Promise.allSettled([
+      localApi.getConfig(),
+      localApi.mediaInfo(relPath, signal),
+    ]);
+    if (configResult.status === "fulfilled") root = configResult.value.root;
+    const mediaInfo = infoResult.status === "fulfilled" ? infoResult.value : null;
     if (disposed) return;
     savedTime = getProgress(root, relPath);
+
+    const verdict = checkVideoCodec(mediaInfo?.videoCodec);
+    const needsTranscode = verdict.unplayable;
 
     try {
       handle = await createPlayer({
         container: stage,
-        url: localVideoStreamUrl(relPath),
+        url: localVideoStreamUrl(relPath, needsTranscode),
         poster: localVideoThumbUrl(relPath),
         prefs,
       });
@@ -480,7 +520,8 @@ export function mountLocalPlayer(
     // needed until the player exists, and again if playback fails.
     status.hidden = true;
     void loadEpisodes();
-    void loadMediaInfo();
+    renderMediaInfo(mediaInfo);
+    if (needsTranscode) showTranscodeNotice(verdict.label);
   })();
 
   return {

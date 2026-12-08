@@ -13,6 +13,7 @@ import {
   getProgressSnapshot,
   listContinueWatching,
 } from "../localPlayback";
+import { createPhoneWatchButton } from "../mobileWatch";
 import { navigate } from "../router";
 import { createThemePicker } from "../themePicker";
 import { cn, escapeHtml, observeResponsiveGrid } from "../utils";
@@ -120,6 +121,8 @@ export function mountLocalBrowse(
     searchBtn.addEventListener("click", () => navigate("/search"), { signal });
     rightGroup.appendChild(searchBtn);
   }
+
+  rightGroup.appendChild(createPhoneWatchButton(signal));
 
   const dirBtn = document.createElement("button");
   dirBtn.type = "button";

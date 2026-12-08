@@ -9,6 +9,7 @@ import {
   parseRangeHeader,
   resolveLocalVideoPath,
   serveLocalMediaInfo,
+  serveLocalThumbnail,
   thumbnailOffsets,
   type LocalVideoItem,
 } from "../src/server/localVideoService";
@@ -262,10 +263,51 @@ function fakeRes() {
       res.finished = true;
       return res;
     },
+    sendFile(_file: string, _options?: unknown) {
+      res.finished = true;
+      return res;
+    },
     header: (key: string) => headers.get(key.toLowerCase()),
   };
   return res;
 }
+
+test("serveLocalThumbnail revalidates with validators instead of an immutable cache", async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "movies-thumb-"));
+  try {
+    const file = path.join(root, "clip.mp4");
+    await fsp.writeFile(file, Buffer.alloc(1024));
+
+    const first = fakeRes();
+    await serveLocalThumbnail(fakeReq(), first as never, "clip.mp4", root);
+    // The dummy file has no decodable frames, so generation fails with 404 —
+    // but validators must still be set so a real thumbnail can revalidate.
+    assert.equal(first.statusCode, 404);
+    assert.equal(first.header("cache-control"), "no-cache");
+    const etag = first.header("etag");
+    assert.ok(etag, "expected an ETag so the browser can revalidate");
+    assert.ok(first.header("last-modified"));
+
+    const revalidated = fakeRes();
+    await serveLocalThumbnail(
+      fakeReq({ "if-none-match": etag }),
+      revalidated as never,
+      "clip.mp4",
+      root
+    );
+    assert.equal(revalidated.statusCode, 304);
+    assert.equal(revalidated.payload, undefined);
+
+    // Replacing the file in place must produce a different validator.
+    await fsp.writeFile(file, Buffer.alloc(4096));
+    await fsp.utimes(file, new Date(), new Date(Date.now() + 2000));
+    const replaced = fakeRes();
+    await serveLocalThumbnail(fakeReq(), replaced as never, "clip.mp4", root);
+    assert.notEqual(replaced.header("etag"), etag);
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
 
 test("serveLocalMediaInfo revalidates with validators instead of trusting max-age", async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "movies-media-"));

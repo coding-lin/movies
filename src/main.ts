@@ -1,4 +1,5 @@
 import "./index.css";
+import { KEY_PRIORITY, onGlobalKeydown } from "./keyboard";
 import { initRouter } from "./router";
 import { initTheme } from "./theme";
 import {
@@ -134,8 +135,10 @@ function scrollFocusTargetWithinTrack(el: HTMLElement) {
 }
 
 function attachSpatialNavigation() {
-  window.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+  // Lowest priority: only moves focus when no player shortcut or open dialog
+  // has already consumed the key.
+  onGlobalKeydown((e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return false;
     const active = document.activeElement as HTMLElement | null;
 
     if (
@@ -143,7 +146,7 @@ function attachSpatialNavigation() {
       (document as any).webkitFullscreenElement ||
       active instanceof HTMLVideoElement
     ) {
-      return;
+      return false;
     }
 
     const dirMap: Record<string, Direction | undefined> = {
@@ -153,33 +156,33 @@ function attachSpatialNavigation() {
       ArrowRight: "right",
     };
     const dir = dirMap[e.key];
-    if (!dir) return;
+    if (!dir) return false;
 
     if (
       active instanceof HTMLInputElement ||
       active instanceof HTMLTextAreaElement
     ) {
-      if (dir === "left" || dir === "right" || dir === "up") return;
+      if (dir === "left" || dir === "right" || dir === "up") return false;
     }
 
     const candidates = getSpatialCandidates();
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) return false;
 
     if (!active || active === document.body || !candidates.includes(active)) {
-      e.preventDefault();
       const initial =
         document.querySelector<HTMLElement>(".local-card") || candidates[0];
       initial?.focus({ preventScroll: true });
-      return;
+      return true;
     }
 
     const next = findBestSpatialCandidate(active, dir, candidates);
     if (next) {
-      e.preventDefault();
       next.focus({ preventScroll: true });
       scrollFocusTargetWithinTrack(next);
+      return true;
     }
-  });
+    return false;
+  }, KEY_PRIORITY.NAVIGATION);
 }
 
 function bootstrap() {

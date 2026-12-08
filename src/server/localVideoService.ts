@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Request, Response } from "express";
+import { checkVideoCodec } from "../codecSupport";
 
 const VIDEO_EXTENSIONS = new Set([
   ".mp4",
@@ -42,6 +43,7 @@ const MIME_TYPES: Record<string, string> = {
 
 const CONFIG_FILE = path.resolve(process.cwd(), ".local/video-dir.json");
 const THUMB_DIR = path.resolve(process.cwd(), ".local/thumbs");
+const TRANSCODE_DIR = path.resolve(process.cwd(), ".local/transcoded");
 // Four parallel ffmpeg frame grabs fill a first screen of cards ~1.6x faster
 // than two on a desktop (measured, warm disk: 3.0s -> 1.9s for 24 posters),
 // without the transient memory spike that going higher would cause.
@@ -53,6 +55,10 @@ const THUMB_ACCEPT_BYTES = 12_000;
 const INDEX_TTL_MS = 60_000;
 const WATCH_DEBOUNCE_MS = 200;
 const MAX_ACTIVE_STREAMS = 8;
+// Full-file transcoding is CPU-bound; two jobs keep a desktop responsive.
+const TRANSCODE_CONCURRENCY = 2;
+const TRANSCODE_TIMEOUT_MS = 15 * 60 * 1000;
+const TRANSCODE_KEEP_PER_FILE = 3;
 const MEDIA_INFO_TIMEOUT_MS = 10_000;
 const MEDIA_INFO_CONCURRENCY = 2;
 const MAX_SCAN_DEPTH = 8;
@@ -106,6 +112,9 @@ const mediaInfoInflight = new Map<string, Promise<LocalMediaInfo>>();
 let mediaInfoActive = 0;
 const mediaInfoWaiters: Array<() => void> = [];
 let activeStreams = 0;
+const transcodeInflight = new Map<string, Promise<string>>();
+let transcodeActive = 0;
+const transcodeWaiters: Array<() => void> = [];
 
 function releaseThumbSlot(): void {
   thumbActive -= 1;
@@ -155,6 +164,25 @@ function acquireMediaInfoSlot(): Promise<() => void> {
     mediaInfoWaiters.push(() => {
       mediaInfoActive += 1;
       resolve(releaseMediaInfoSlot);
+    });
+  });
+}
+
+function releaseTranscodeSlot(): void {
+  transcodeActive -= 1;
+  const next = transcodeWaiters.shift();
+  if (next) next();
+}
+
+function acquireTranscodeSlot(): Promise<() => void> {
+  if (transcodeActive < TRANSCODE_CONCURRENCY) {
+    transcodeActive += 1;
+    return Promise.resolve(releaseTranscodeSlot);
+  }
+  return new Promise((resolve) => {
+    transcodeWaiters.push(() => {
+      transcodeActive += 1;
+      resolve(releaseTranscodeSlot);
     });
   });
 }
@@ -791,47 +819,237 @@ export function parseRangeHeader(
   return { kind: "partial", start, end };
 }
 
+/**
+ * Converts a file the browser cannot decode into an H.264/AAC MP4, cached by
+ * path + size + mtime so a replaced file gets a fresh version. The output is a
+ * complete fast-start MP4 (rather than a piped fragmented stream) because that
+ * keeps byte-range seeking working through the regular stream endpoint.
+ */
+/** Pure path derivation for a file's transcoded version; starts no work. */
+function transcodeCachePath(abs: string, stat: fs.Stats) {
+  const version = crypto
+    .createHash("sha1")
+    .update(`${abs}|${stat.size}|${Math.floor(stat.mtimeMs)}`)
+    .digest("hex")
+    .slice(0, 20);
+  const group = crypto.createHash("sha1").update(abs).digest("hex").slice(0, 12);
+  const dir = path.join(TRANSCODE_DIR, group);
+  return { version, dir, out: path.join(dir, `${version}.mp4`) };
+}
+
+async function ensureTranscoded(abs: string, stat: fs.Stats): Promise<string> {
+  const { version, dir, out } = transcodeCachePath(abs, stat);
+  const tmp = path.join(dir, `${version}.tmp-${process.pid}-${Date.now()}.mp4`);
+
+  try {
+    const cached = await fsp.stat(out);
+    if (cached.isFile() && cached.size > 0) return out;
+  } catch {
+    // No cache yet.
+  }
+  const inflight = transcodeInflight.get(out);
+  if (inflight) return inflight;
+
+  const job = (async () => {
+    const release = await acquireTranscodeSlot();
+    try {
+      await fsp.mkdir(dir, { recursive: true });
+      await new Promise<void>((resolve, reject) => {
+        let stderr = "";
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (err?: Error) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          if (err) reject(err);
+          else resolve();
+        };
+        const child = spawn(
+          ffmpegBinary(),
+          [
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            abs,
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            // libx264 with yuv420p needs even dimensions.
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            tmp,
+          ],
+          { stdio: ["ignore", "ignore", "pipe"], windowsHide: true }
+        );
+        timer = setTimeout(() => {
+          child.kill();
+          finish(new Error("转码超时"));
+        }, TRANSCODE_TIMEOUT_MS);
+        child.stderr?.on("data", (chunk: Buffer) => {
+          stderr += String(chunk);
+        });
+        child.on("error", (err) => finish(err));
+        child.on("close", (code) => {
+          finish(
+            code === 0
+              ? undefined
+              : new Error(`ffmpeg 转码失败 (${code}): ${stderr.trim().slice(-300)}`)
+          );
+        });
+      });
+      await fsp.rename(tmp, out);
+      // A file replaced many times should not leave an unbounded pile of MP4s.
+      const olders: Array<{ file: string; mtime: number }> = [];
+      for (const name of await fsp.readdir(dir)) {
+        if (!name.endsWith(".mp4") || name === path.basename(out)) continue;
+        const file = path.join(dir, name);
+        try {
+          olders.push({ file, mtime: (await fsp.stat(file)).mtimeMs });
+        } catch {
+          // Broken cache entry; clean it up below.
+          olders.push({ file, mtime: 0 });
+        }
+      }
+      olders.sort((a, b) => b.mtime - a.mtime);
+      for (const old of olders.slice(TRANSCODE_KEEP_PER_FILE - 1)) {
+        await fsp.unlink(old.file).catch(() => {});
+      }
+      return out;
+    } finally {
+      release();
+      await fsp.rm(tmp, { force: true }).catch(() => {});
+    }
+  })();
+  transcodeInflight.set(out, job);
+  try {
+    return await job;
+  } finally {
+    transcodeInflight.delete(out);
+  }
+}
+
+interface StreamTarget {
+  abs: string;
+  stat: fs.Stats;
+  contentType: string;
+}
+
+/**
+ * Chooses the original file or its cached H.264 version for a stream request.
+ * When `allowTranscode` is false (HEAD requests), an existing cache entry is
+ * reused but a missing one never starts a fresh conversion: a HEAD only needs
+ * response headers, and a 15-minute transcode would occupy one of the two
+ * global slots while sending no video at all.
+ */
+async function resolveStreamTarget(
+  relPath: string,
+  abs: string,
+  stat: fs.Stats,
+  transcode: boolean,
+  allowTranscode = true
+): Promise<StreamTarget> {
+  if (!transcode) return { abs, stat, contentType: getLocalVideoContentType(relPath) };
+  const info = await getLocalMediaInfo(relPath);
+  if (!info || !checkVideoCodec(info.videoCodec).unplayable) {
+    return { abs, stat, contentType: getLocalVideoContentType(relPath) };
+  }
+  if (!allowTranscode) {
+    const { out } = transcodeCachePath(abs, stat);
+    try {
+      const cached = await fsp.stat(out);
+      if (cached.isFile() && cached.size > 0) {
+        return { abs: out, stat: cached, contentType: "video/mp4" };
+      }
+    } catch {
+      // No cached conversion yet — report the source file's headers only.
+    }
+    return { abs, stat, contentType: getLocalVideoContentType(relPath) };
+  }
+  const out = await ensureTranscoded(abs, stat);
+  const transcodedStat = await fsp.stat(out);
+  return { abs: out, stat: transcodedStat, contentType: "video/mp4" };
+}
+
+function failStream(res: Response, err: unknown): void {
+  const detail = err instanceof Error ? err.message : String(err);
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  res.status(500).json({ error: `无法准备视频流：${detail}` });
+}
+
 /** HEAD response with the same validators as the stream endpoint. */
 export async function headLocalVideo(
   req: Request,
   res: Response,
-  relPath: string
+  relPath: string,
+  transcode = false
 ): Promise<void> {
   const abs = resolveLocalVideoPath(relPath);
   if (!abs) {
     res.status(400).end();
     return;
   }
-  let size: number;
-  let mtimeMs: number;
+  let stat: fs.Stats;
   try {
-    const stat = await fsp.stat(abs);
+    stat = await fsp.stat(abs);
     if (!stat.isFile()) throw new Error("Not a file");
-    size = stat.size;
-    mtimeMs = stat.mtimeMs;
   } catch {
     res.status(404).end();
     return;
   }
-  const { etag, lastModified } = mediaValidators(size, mtimeMs);
-  res.setHeader("Content-Type", getLocalVideoContentType(relPath));
-  res.setHeader("Accept-Ranges", "bytes");
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("ETag", etag);
-  res.setHeader("Last-Modified", lastModified);
-  if (isNotModified(req, etag, lastModified, mtimeMs)) {
-    res.status(304).end();
+  const release = acquireStreamSlot();
+  if (!release) {
+    res.status(503).end();
     return;
   }
-  res.setHeader("Content-Length", String(size));
-  res.status(200).end();
+  try {
+    const target = await resolveStreamTarget(relPath, abs, stat, transcode, false);
+    const { etag, lastModified } = mediaValidators(target.stat.size, target.stat.mtimeMs);
+    res.setHeader("Content-Type", target.contentType);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("ETag", etag);
+    res.setHeader("Last-Modified", lastModified);
+    if (isNotModified(req, etag, lastModified, target.stat.mtimeMs)) {
+      res.status(304).end();
+      return;
+    }
+    res.setHeader("Content-Length", String(target.stat.size));
+    res.status(200).end();
+  } catch (err) {
+    failStream(res, err);
+  } finally {
+    release();
+  }
 }
 
 /** Streams a local video file with byte-range support for browser seeking. */
 export async function serveLocalVideo(
   req: Request,
   res: Response,
-  relPath: string
+  relPath: string,
+  transcode = false
 ): Promise<void> {
   const abs = resolveLocalVideoPath(relPath);
   if (!abs) {
@@ -839,13 +1057,10 @@ export async function serveLocalVideo(
     return;
   }
 
-  let size: number;
-  let mtimeMs: number;
+  let stat: fs.Stats;
   try {
-    const stat = await fsp.stat(abs);
+    stat = await fsp.stat(abs);
     if (!stat.isFile()) throw new Error("Not a file");
-    size = stat.size;
-    mtimeMs = stat.mtimeMs;
   } catch {
     res.status(404).json({ error: "视频文件不存在" });
     return;
@@ -857,45 +1072,54 @@ export async function serveLocalVideo(
     return;
   }
 
-  const { etag, lastModified } = mediaValidators(size, mtimeMs);
-  res.setHeader("Content-Type", getLocalVideoContentType(relPath));
-  res.setHeader("Accept-Ranges", "bytes");
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("ETag", etag);
-  res.setHeader("Last-Modified", lastModified);
+  let handedOff = false;
+  try {
+    const target = await resolveStreamTarget(relPath, abs, stat, transcode);
+    const size = target.stat.size;
+    const { etag, lastModified } = mediaValidators(size, target.stat.mtimeMs);
+    res.setHeader("Content-Type", target.contentType);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("ETag", etag);
+    res.setHeader("Last-Modified", lastModified);
 
-  const range = parseRangeHeader(req.get("range"), size);
-  if (range.kind === "none" && isNotModified(req, etag, lastModified, mtimeMs)) {
-    release();
-    res.status(304).end();
-    return;
-  }
+    const range = parseRangeHeader(req.get("range"), size);
+    if (range.kind === "none" && isNotModified(req, etag, lastModified, target.stat.mtimeMs)) {
+      res.status(304).end();
+      return;
+    }
 
-  if (range.kind === "unsatisfiable") {
-    res.setHeader("Content-Range", `bytes */${size}`);
-    release();
-    res.status(416).end();
-    return;
-  }
+    if (range.kind === "unsatisfiable") {
+      res.setHeader("Content-Range", `bytes */${size}`);
+      res.status(416).end();
+      return;
+    }
 
-  if (range.kind === "partial") {
-    const { start, end } = range;
-    res.status(206);
-    res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
-    res.setHeader("Content-Length", String(end - start + 1));
-    // Larger chunks keep high-bitrate local files smooth while seeking/playing.
-    const stream = fs.createReadStream(abs, {
-      start,
-      end,
-      highWaterMark: 1024 * 1024,
-    });
+    if (range.kind === "partial") {
+      const { start, end } = range;
+      res.status(206);
+      res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
+      res.setHeader("Content-Length", String(end - start + 1));
+      // Larger chunks keep high-bitrate local files smooth while seeking/playing.
+      const stream = fs.createReadStream(target.abs, {
+        start,
+        end,
+        highWaterMark: 1024 * 1024,
+      });
+      handedOff = true;
+      pipeWithRelease(stream, req, res, release);
+      return;
+    }
+
+    res.setHeader("Content-Length", String(size));
+    const stream = fs.createReadStream(target.abs, { highWaterMark: 1024 * 1024 });
+    handedOff = true;
     pipeWithRelease(stream, req, res, release);
-    return;
+  } catch (err) {
+    failStream(res, err);
+  } finally {
+    if (!handedOff) release();
   }
-
-  res.setHeader("Content-Length", String(size));
-  const stream = fs.createReadStream(abs, { highWaterMark: 1024 * 1024 });
-  pipeWithRelease(stream, req, res, release);
 }
 
 /** Reads container duration in seconds; resolves null when ffprobe is unavailable. */
@@ -1123,11 +1347,12 @@ async function generateThumbnail(
 
 /** Serves a cached (or freshly generated) JPEG thumbnail for a local video. */
 export async function serveLocalThumbnail(
-  _req: Request,
+  req: Request,
   res: Response,
-  relPath: string
+  relPath: string,
+  rootPath?: string
 ): Promise<void> {
-  const abs = resolveLocalVideoPath(relPath);
+  const abs = resolveLocalVideoPath(relPath, rootPath);
   if (!abs) {
     res.status(400).json({ error: "无效的视频路径" });
     return;
@@ -1145,6 +1370,19 @@ export async function serveLocalThumbnail(
     return;
   }
 
+  // Thumbnail URLs are stable (`?v=3`), so an immutable day-long cache would
+  // keep showing the old frame after a video is replaced in place. Validators
+  // come from the source video's size+mtime — the same identity used by the
+  // thumbnail cache key — and are checked *before* any frame extraction.
+  const { etag, lastModified } = mediaValidators(size, mtimeMs);
+  res.setHeader("ETag", etag);
+  res.setHeader("Last-Modified", lastModified);
+  res.setHeader("Cache-Control", "no-cache");
+  if (isNotModified(req, etag, lastModified, mtimeMs)) {
+    res.status(304).end();
+    return;
+  }
+
   const thumb = await generateThumbnail(abs, relPath, mtimeMs, size);
   if (!thumb) {
     res.status(404).end();
@@ -1152,6 +1390,11 @@ export async function serveLocalThumbnail(
   }
 
   res.setHeader("Content-Type", "image/jpeg");
-  res.setHeader("Cache-Control", "public, max-age=86400, immutable");
-  res.sendFile(thumb);
+  // We already set the validators above; don't let sendFile overwrite them
+  // with ones derived from the cached JPEG's own stat.
+  res.sendFile(thumb, {
+    etag: false,
+    lastModified: false,
+    cacheControl: false,
+  });
 }

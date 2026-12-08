@@ -31,8 +31,9 @@ export interface LocalVideoListResponse {
   limit: number;
 }
 
-export function localVideoStreamUrl(relPath: string): string {
-  return `/api/local/stream?path=${encodeURIComponent(relPath)}`;
+export function localVideoStreamUrl(relPath: string, transcode = false): string {
+  const suffix = transcode ? "&transcode=1" : "";
+  return `/api/local/stream?path=${encodeURIComponent(relPath)}${suffix}`;
 }
 
 export function localPlayerUrl(relPath: string): string {
@@ -40,7 +41,9 @@ export function localPlayerUrl(relPath: string): string {
 }
 
 export function localVideoThumbUrl(relPath: string): string {
-  return `/api/local/thumb?path=${encodeURIComponent(relPath)}&v=2`;
+  // Keep the cache-buster in sync with the server's thumbnail cache version.
+  // Actual invalidation is handled by ETag revalidation on the server.
+  return `/api/local/thumb?path=${encodeURIComponent(relPath)}&v=3`;
 }
 
 export function decodeLocalPlayerPath(encoded: string): string {
@@ -76,6 +79,14 @@ export const localApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ dir }),
     });
+  },
+  lan(): Promise<{ enabled: boolean; port: number; addresses: string[] }> {
+    return readJson<{ enabled: boolean; port: number; addresses: string[] }>(
+      "/api/local/lan"
+    );
+  },
+  phoneQr(): Promise<{ dataUrl: string; url: string }> {
+    return readJson<{ dataUrl: string; url: string }>("/api/local/qr");
   },
   siblings(relPath: string, signal?: AbortSignal): Promise<{
     root: string;
