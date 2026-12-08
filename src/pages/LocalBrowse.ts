@@ -126,7 +126,7 @@ export function mountLocalBrowse(
 
   const dirBtn = document.createElement("button");
   dirBtn.type = "button";
-  dirBtn.className = "local-text-btn";
+  dirBtn.className = "local-text-btn local-dir-btn";
   dirBtn.innerHTML = `<span class="local-dir-btn-icon">⌂</span><span>视频目录</span>`;
   dirBtn.setAttribute("aria-expanded", "false");
   rightGroup.appendChild(dirBtn);
@@ -241,7 +241,8 @@ export function mountLocalBrowse(
 
   function renderContinueWatching() {
     if (searchMode) return;
-    const items = listContinueWatching(root, 6);
+    // Only the two most recently watched files get a card, on phone and desktop alike.
+    const items = listContinueWatching(root, 2);
     if (items.length === 0) {
       continueSection.hidden = true;
       continueSection.replaceChildren();
@@ -319,7 +320,7 @@ export function mountLocalBrowse(
       empty.className = "local-empty";
       empty.innerHTML = query
         ? `<p class="local-empty-title">没有找到匹配的视频</p><p class="local-empty-desc">试试其他关键词，或检查视频目录设置</p>`
-        : `<p class="local-empty-title">这个目录里还没有视频</p><p class="local-empty-desc">点击右上角“视频目录”切换到存放视频的文件夹</p>`;
+        : `<p class="local-empty-title">这个目录里还没有视频</p><p class="local-empty-desc">可在电脑上通过“视频目录”切换到存放视频的文件夹</p>`;
       grid.replaceChildren(empty);
       return;
     }

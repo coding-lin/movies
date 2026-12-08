@@ -2054,6 +2054,13 @@ html.ios-standalone .modal-backdrop {
     display: none;
   }
 
+  /* Directory config is global (changes the desktop's scan root) and a phone
+     cannot browse PC folders; keep this desktop-only entry off small screens. */
+  .local-dir-btn,
+  .local-dir-panel {
+    display: none;
+  }
+
   .local-text-btn,
   .local-page-btn,
   .local-save-btn,
@@ -2116,5 +2123,11 @@ html.ios-standalone .modal-backdrop {
 
   .local-player-wrap {
     padding: 8px 12px 16px;
+  }
+
+  /* Letterboxed video sits dead-centre in the tall portrait player area.
+     Lift the picture toward the top; controls stay pinned to the bottom. */
+  .local-player-stage > .art-video-player video {
+    object-position: center 30%;
   }
 }
