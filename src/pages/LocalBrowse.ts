@@ -16,7 +16,7 @@ import {
 import { createPhoneWatchButton } from "../mobileWatch";
 import { navigate } from "../router";
 import { createThemePicker } from "../themePicker";
-import { cn, escapeHtml, observeResponsiveGrid } from "../utils";
+import { escapeHtml, observeResponsiveGrid } from "../utils";
 
 export interface ViewCleanup {
   destroy: () => void;

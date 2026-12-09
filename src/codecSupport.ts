@@ -51,18 +51,3 @@ export function checkVideoCodec(codec: string | undefined): CodecVerdict {
   const note = UNPLAYABLE_CODECS[key];
   return note ? { unplayable: true, label: note.label } : { unplayable: false, label: "" };
 }
-
-/** Joins the media root and a library-relative path using the root's own separator. */
-export function absoluteMediaPath(root: string, relPath: string): string {
-  if (!root) return relPath;
-  const windows = root.includes("\\");
-  const tail = windows ? relPath.replace(/\//g, "\\") : relPath;
-  return `${root.replace(/[\\/]+$/, "")}${windows ? "\\" : "/"}${tail}`;
-}
-
-/** Copy-pasteable ffmpeg line: H.264 + AAC in an mp4 the browser can play. */
-export function transcodeCommand(filePath: string): string {
-  const quoted = `"${filePath.replace(/"/g, '\\"')}"`;
-  const stem = filePath.replace(/\.[^./\\]+$/, "").replace(/"/g, '\\"');
-  return `ffmpeg -i ${quoted} -c:v libx264 -crf 20 -c:a aac "${stem}.h264.mp4"`;
-}

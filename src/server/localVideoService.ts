@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Request, Response } from "express";
 import { checkVideoCodec } from "../codecSupport";
+import { THUMB_DIR, TRANSCODE_DIR } from "./cachePaths";
 
 const VIDEO_EXTENSIONS = new Set([
   ".mp4",
@@ -42,8 +43,6 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const CONFIG_FILE = path.resolve(process.cwd(), ".local/video-dir.json");
-const THUMB_DIR = path.resolve(process.cwd(), ".local/thumbs");
-const TRANSCODE_DIR = path.resolve(process.cwd(), ".local/transcoded");
 // Four parallel ffmpeg frame grabs fill a first screen of cards ~1.6x faster
 // than two on a desktop (measured, warm disk: 3.0s -> 1.9s for 24 posters),
 // without the transient memory spike that going higher would cause.
@@ -478,7 +477,6 @@ export function paginate<T>(items: T[], page: number, pageSize: number): Page<T>
 
 export async function listLocalVideos(options: {
   q?: string;
-  dir?: string;
   page?: number;
   pageSize?: number;
 }): Promise<{
@@ -494,16 +492,8 @@ export async function listLocalVideos(options: {
   limit: number;
 }> {
   const q = (options.q || "").trim();
-  const dir = (options.dir || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
   const all = await scanVideos();
-  let filtered = q ? all.filter((item) => matchesQuery(item, q)) : all;
-  if (dir) {
-    filtered = filtered.filter((item) => {
-      const slash = item.path.lastIndexOf("/");
-      const itemDir = slash >= 0 ? item.path.slice(0, slash) : "";
-      return itemDir === dir;
-    });
-  }
+  const filtered = q ? all.filter((item) => matchesQuery(item, q)) : all;
   const page = paginate(filtered, options.page || 0, options.pageSize || 24);
   return {
     root: getVideoRoot(),
@@ -1057,10 +1047,11 @@ async function resolveStreamTarget(
   stat: fs.Stats,
   transcode: boolean,
   allowTranscode = true,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  rootPath?: string
 ): Promise<StreamTarget> {
   if (!transcode) return { abs, stat, contentType: getLocalVideoContentType(relPath) };
-  const info = await getLocalMediaInfo(relPath);
+  const info = await getLocalMediaInfo(relPath, rootPath);
   if (!info || !checkVideoCodec(info.videoCodec).unplayable) {
     return { abs, stat, contentType: getLocalVideoContentType(relPath) };
   }
@@ -1102,9 +1093,10 @@ export async function headLocalVideo(
   req: Request,
   res: Response,
   relPath: string,
-  transcode = false
+  transcode = false,
+  rootPath?: string
 ): Promise<void> {
-  const abs = resolveLocalVideoPath(relPath);
+  const abs = resolveLocalVideoPath(relPath, rootPath);
   if (!abs) {
     res.status(400).end();
     return;
@@ -1118,7 +1110,7 @@ export async function headLocalVideo(
     return;
   }
   try {
-    const target = await resolveStreamTarget(relPath, abs, stat, transcode, false);
+    const target = await resolveStreamTarget(relPath, abs, stat, transcode, false, undefined, rootPath);
     const { etag, lastModified } = mediaValidators(target.stat.size, target.stat.mtimeMs);
     res.setHeader("Content-Type", target.contentType);
     res.setHeader("Accept-Ranges", "bytes");
@@ -1149,9 +1141,10 @@ export async function serveLocalVideo(
   req: Request,
   res: Response,
   relPath: string,
-  transcode = false
+  transcode = false,
+  rootPath?: string
 ): Promise<void> {
-  const abs = resolveLocalVideoPath(relPath);
+  const abs = resolveLocalVideoPath(relPath, rootPath);
   if (!abs) {
     res.status(400).json({ error: "无效的视频路径" });
     return;
@@ -1177,7 +1170,15 @@ export async function serveLocalVideo(
 
   let target: StreamTarget;
   try {
-    target = await resolveStreamTarget(relPath, abs, stat, transcode, true, ac.signal);
+    target = await resolveStreamTarget(
+      relPath,
+      abs,
+      stat,
+      transcode,
+      true,
+      ac.signal,
+      rootPath
+    );
   } catch (err) {
     if (ac.signal.aborted) {
       res.destroy();

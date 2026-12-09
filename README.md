@@ -122,23 +122,39 @@ Artplayer 自带的快捷键已关闭（`hotkey: false`），键盘只由页面�
 
 不满足时返回 403，接口与视频字节都不会下发。这也意味着：不要用端口转发、内网穿透或反向代理暴露这个服务——它按「只给本机用」设计。
 
+所有响应还带一组安全头：`X-Content-Type-Options: nosniff`（视频流与缩略图的 Content-Type 由扩展名决定，禁止浏览器嗅探）、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`、`Permissions-Policy` 关闭摄像头/麦克风/定位。生产模式另有 CSP（`default-src 'self'`、`frame-ancestors 'none'` 等），开发模式不加，因为 Vite 的客户端需要内联脚本与 websocket。
+
+`/api` 下的未知路径返回 `404 {"error":"接口不存在"}`；请求体不是合法 JSON 时返回 `400 {"error":"请求体不是合法 JSON"}`，两者都不会落到 SPA 回退或 Express 默认的 HTML 错误页。
+
 ## 项目结构
 
 ```text
 server.ts                         Express 入口，仅注册本地接口
 src/server/localGuard.ts          Host / Origin 守卫，拦截 DNS rebinding 与跨站请求
 src/server/localVideoService.ts   扫描索引、流媒体、缩略图、媒体信息
+src/server/cachePaths.ts          缩略图 / 转码缓存的落盘位置
+src/server/cacheMaintenance.ts    缓存清理：临时文件与容量上限
 src/pages/LocalBrowse.ts          本地视频列表与继续观看
 src/pages/Search.ts               本地文件名 / 路径搜索
 src/pages/LocalPlayer.ts          播放器页面、进度、偏好、上下集
 src/players/                      Artplayer 适配层，只暴露原生 video 元素
+src/router.ts                     前端路由与历史栈管理
+src/keyboard.ts                   全局键盘事件优先级分发
+src/mobileWatch.ts                手机扫码观看弹窗
+src/codecSupport.ts               浏览器解码能力判断
 src/theme.ts                      主题清单、localStorage 记忆、写 <html data-theme>
 src/themePicker.ts                顶栏的配色切换按钮与面板（各页复用）
 src/localApi.ts                   前端本地 API 封装
 src/localPlayback.ts              播放进度与偏好存储
 tests/                            node:test 单元测试
-.local/                           运行时配置与缩略图缓存
+.local/                           运行时配置、缩略图与转码缓存
 ```
+
+## 缓存
+
+`.local/thumbs` 存缩略图、`.local/transcoded` 存按需转出的 H.264 文件，两者都是可再生的派生数据：删掉只会让下一次播放多花几秒，不影响视频本身。
+
+服务启动时和每隔 6 小时清理一次：先删超过 1 小时的 `.tmp-*` 残留（上一次进程崩了才会留下），再按"最久未写入"顺序删到容量上限——缩略图默认 200 MB、转码缓存默认 2048 MB，可用 `THUMB_CACHE_MAX_MB` / `TRANSCODE_CACHE_MAX_MB` 调整。正在被播放的文件在 Windows 上删不掉（EBUSY），会被自动跳过。
 
 ## 说明
 

@@ -1,11 +1,13 @@
 import "dotenv/config";
 import express from "express";
+import type { NextFunction, Request, Response } from "express";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as QRCode from "qrcode";
 import { createLocalOnlyGuard, isLoopbackHost } from "./src/server/localGuard";
+import { startCacheMaintenance } from "./src/server/cacheMaintenance";
 import {
   getVideoRoot,
   headLocalVideo,
@@ -32,6 +34,27 @@ const HOST = ALLOW_LAN ? "0.0.0.0" : "127.0.0.1";
 const TOKEN_FILE = path.resolve(process.cwd(), ".local/lan-token");
 const PAIR_COOKIE = "lm_key";
 const PAIR_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * `'unsafe-inline'` is required by two things the app really does: the pre-paint
+ * iOS-standalone snippet in index.html, and Artplayer injecting its own <style>.
+ * Everything else is locked to same-origin, which is what stops an injected or
+ * rebound page from pulling in remote code.
+ */
+const PROD_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  // The QR dialog paints its code as a data: URL.
+  "img-src 'self' data:",
+  "media-src 'self'",
+  "connect-src 'self'",
+  "font-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
 
 /** Reused across restarts so a printed/scanned QR code keeps working. */
 function loadLanToken(): string {
@@ -118,6 +141,24 @@ async function startServer() {
   const app = express();
 
   app.disable("x-powered-by");
+
+  // Defence in depth behind the Host/Origin guard. `nosniff` matters most here:
+  // the stream and thumbnail endpoints derive Content-Type from a file extension,
+  // so a mislabelled file must never be sniffed into something executable. The
+  // CSP is production-only — Vite's dev client needs inline scripts and a
+  // websocket, and the dev server is a developer-only surface anyway.
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader(
+      "Permissions-Policy",
+      "camera=(), microphone=(), geolocation=()"
+    );
+    if (!isDev) res.setHeader("Content-Security-Policy", PROD_CSP);
+    next();
+  });
+
   // Runs before every route so a rebound page cannot read the shell or the media.
   app.use(createLocalOnlyGuard(PORT, ALLOW_LAN));
 
@@ -210,10 +251,9 @@ async function startServer() {
   app.get("/api/local/videos", async (req, res) => {
     try {
       const q = typeof req.query.q === "string" ? req.query.q : "";
-      const dir = typeof req.query.dir === "string" ? req.query.dir : "";
       const page = parseInt(String(req.query.page || "0"), 10) || 0;
       const pageSize = parseInt(String(req.query.pageSize || "24"), 10) || 24;
-      const data = await listLocalVideos({ q, dir, page, pageSize });
+      const data = await listLocalVideos({ q, page, pageSize });
       res.setHeader("Cache-Control", "no-store");
       res.json(data);
     } catch (err) {
@@ -262,6 +302,26 @@ async function startServer() {
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "接口不存在" });
   });
+
+  // A malformed request body fails inside express.json(), which would otherwise
+  // reach Express's default handler and come back as an HTML stack trace — the
+  // exact shape the JSON 404 above exists to avoid.
+  app.use(
+    "/api",
+    (err: any, _req: Request, res: Response, _next: NextFunction) => {
+      if (res.headersSent) return;
+      const status = Number(err?.status ?? err?.statusCode) || 500;
+      const error =
+        err?.type === "entity.parse.failed"
+          ? "请求体不是合法 JSON"
+          : err?.type === "entity.too.large"
+            ? "请求体超过 100 KB 限制"
+            : status >= 500
+              ? "服务器内部错误"
+              : String(err?.message || "请求无效");
+      res.status(status).json({ error });
+    }
+  );
 
   if (isDev) {
     // Imported lazily so a production install never needs vite on disk.
@@ -314,6 +374,11 @@ async function startServer() {
     }
   });
   server.on("error", reportListenError);
+
+  // Posters and converted files are derived data with no upper bound otherwise:
+  // start a sweep now (a crashed run may have left `.tmp-*` files behind) and
+  // every six hours after that.
+  startCacheMaintenance();
 }
 
 startServer().catch((err) => {

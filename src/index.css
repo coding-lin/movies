@@ -1,7 +1,8 @@
 /* App surfaces. Re-tinting the whole UI starts here: the page, the cards, the
    pill buttons and the floating panels all read from these values.
-   Pick one with <html data-theme="..."> (or ?theme=slug in the URL); the
-   attribute-less default is the warm charcoal palette. */
+   src/theme.ts writes <html data-theme="...">; the attribute-less default is the
+   warm charcoal palette, so the other five blocks only add overrides. Keep every
+   block's variable list identical — tests/themePalette.test.ts enforces it. */
 html {
   --accent: #f87171;
   --surface-page: #131110;
@@ -111,15 +112,6 @@ svg {
   flex-shrink: 0;
 }
 
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
 /* =========================================================
    App Shell & Floating Bottom Navigation
    ========================================================= */
@@ -145,10 +137,6 @@ svg {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-}
-
-.is-no-transition {
-  transition: none !important;
 }
 
 /* =========================================================
@@ -190,21 +178,6 @@ svg {
 }
 
 /* NOTE: Keep year track widths balanced so mobile 2026 stays centered and PC Rankings/Trending category bars match lengths. */
-
-.pill-btn-label {
-  display: inline-block;
-  transition: transform 500ms cubic-bezier(0.25, 1, 0.5, 1);
-}
-
-@media (hover: hover) {
-  .pill-btn:hover .pill-btn-label {
-    transform: scale(1.1);
-  }
-}
-
-.pill-btn:focus-visible .pill-btn-label {
-  transform: scale(1.1);
-}
 
 /* Responsive Rankings category track widths on tablet viewports before desktop alignment */
 
@@ -261,43 +234,11 @@ svg {
 
 /* Remove bottom margin on last row in Flexbox fallback */
 
-@supports (display: grid) {
-}
-
 /* =========================================================
    Media Card & Skeletons
    ========================================================= */
 
-.media-card-poster {
-  width: 100%;
-  flex: 1 1 0%;
-  min-height: 0;
-  position: relative;
-  isolation: isolate;
-  border-radius: 12px;
-  overflow: hidden;
-  background-color: var(--surface-raised);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  transition: border-color 300ms ease-out, box-shadow 200ms ease-out;
-}
-
-@media (hover: hover) {
-  .media-card:hover .media-card-poster {
-    border-color: rgba(255, 255, 255, 0.3);
-  }
-}
-
-.media-card:focus .media-card-poster {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 3px #ffffff, 0 8px 24px rgba(0, 0, 0, 0.75);
-}
-
 /* NOTE: Keep will-change + translate3d scoped to pointer-hover desktops so mouse-leave doesn't stutter while mobile/TVs skip idle GPU layers. */
-@media (hover: hover) and (pointer: fine) {
-  .media-card-poster {
-    transform: translateZ(0);
-  }
-}
 
 .media-card-remove {
   position: absolute;
@@ -358,51 +299,13 @@ svg {
   transform: scale(1.2);
 }
 
-.media-card-meta {
-  display: flex;
-  flex-direction: column;
-  padding: 0 4px;
-  flex-shrink: 0;
-}
-
-.media-card-title {
-  margin: 0;
-  color: #ffffff;
-  font-weight: 500;
-  font-size: 12px;
-  line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.media-card-year {
-  margin: 2px 0 0 0;
-  color: #9ca3af;
-  font-size: 11px;
-  font-weight: 300;
-  line-height: 1.25;
-}
-
 @media (min-width: 640px) {
-
-  .media-card-poster {
-    border-radius: 16px;
-  }
 
   .media-card-remove {
     top: 10px;
     right: 10px;
     width: 28px;
     height: 28px;
-  }
-
-  .media-card-title {
-    font-size: 16px;
-  }
-
-  .media-card-year {
-    font-size: 14px;
   }
 }
 
@@ -414,47 +317,6 @@ svg {
   }
   50% {
     opacity: 0.45;
-  }
-}
-
-.animate-pulse {
-  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-.skeleton-poster {
-  width: 100%;
-  flex: 1 1 0%;
-  min-height: 0;
-  border-radius: 12px;
-  background-color: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-}
-
-.skeleton-title {
-  height: 14px;
-  width: 75%;
-  border-radius: 4px;
-  background-color: rgba(255, 255, 255, 0.05);
-}
-
-.skeleton-year {
-  height: 12px;
-  width: 33.333%;
-  border-radius: 4px;
-  background-color: rgba(255, 255, 255, 0.05);
-}
-
-@media (min-width: 640px) {
-  .skeleton-poster {
-    border-radius: 16px;
-  }
-
-  .skeleton-title {
-    height: 16px;
-  }
-
-  .skeleton-year {
-    height: 14px;
   }
 }
 
@@ -616,11 +478,6 @@ svg {
    Domain Migration Poster Card & Modal (pages.dev -> 101movies.cc)
    ========================================================= */
 
-.move-card .media-card-meta {
-  width: 100%;
-  min-width: 0;
-}
-
 /* =========================================================
    Desktop Pointer Hover Compositing Guard (All Enlarge Targets)
    NOTE: Keep translate3d(0, 0, 0) + will-change: transform + backface-visibility: hidden
@@ -629,17 +486,6 @@ svg {
    ========================================================= */
 
 @media (hover: hover) and (pointer: fine) {
-  .pill-btn-label {
-    transform: translate3d(0, 0, 0) scale(1);
-    will-change: transform;
-    backface-visibility: hidden;
-    -webkit-backface-visibility: hidden;
-  }
-
-  .pill-btn:hover .pill-btn-label,
-  .pill-btn:focus-visible .pill-btn-label {
-    transform: translate3d(0, 0, 0) scale(1.1);
-  }
 
   .media-card-remove:hover .media-card-remove-icon,
   .media-card-remove:focus-visible .media-card-remove-icon {
@@ -650,21 +496,6 @@ svg {
 /* =========================================================
    Legacy Smart TV (:focus & Compositor Fallbacks when :focus-visible is unsupported)
    ========================================================= */
-
-html.no-focus-visible .capsule-indicator,
-html.no-focus-visible .pill-indicator,
-html.no-focus-visible .bottom-nav-indicator,
-html.no-focus-visible .lang-toggle-indicator {
-  display: none !important;
-}
-
-html.no-focus-visible .capsule-btn,
-html.no-focus-visible .pill-btn,
-html.no-focus-visible .bottom-nav-link,
-html.no-focus-visible .lang-toggle-btn {
-  border-radius: 24px !important;
-  transition: none !important;
-}
 
 html.no-focus-visible .capsule-btn:not(.is-active):hover,
 html.no-focus-visible .pill-btn:not(.is-active):hover,
@@ -712,33 +543,6 @@ html.no-focus-visible .lang-toggle-btn.is-active:focus {
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
 }
 
-html.no-focus-visible .bottom-nav-link-inner,
-html.no-focus-visible .capsule-btn-label,
-html.no-focus-visible .pill-btn-label,
-html.no-focus-visible .lang-toggle-btn-label,
-html.no-focus-visible .back-btn-inner,
-html.no-focus-visible .bottom-nav-link:hover .bottom-nav-link-inner,
-html.no-focus-visible .bottom-nav-link:focus .bottom-nav-link-inner,
-html.no-focus-visible .capsule-btn:hover .capsule-btn-label,
-html.no-focus-visible .capsule-btn:focus .capsule-btn-label,
-html.no-focus-visible .pill-btn:hover .pill-btn-label,
-html.no-focus-visible .pill-btn:focus .pill-btn-label,
-html.no-focus-visible .lang-toggle-btn:hover .lang-toggle-btn-label,
-html.no-focus-visible .lang-toggle-btn:focus .lang-toggle-btn-label,
-html.no-focus-visible .back-btn:hover .back-btn-inner,
-html.no-focus-visible .back-btn:focus .back-btn-inner,
-html.no-focus-visible .media-card-poster,
-html.no-focus-visible .media-card-img,
-html.no-focus-visible .media-card-fallback,
-html.no-focus-visible .move-card-art,
-html.no-focus-visible .media-card:hover .media-card-img,
-html.no-focus-visible .media-card:focus .media-card-img,
-html.no-focus-visible .media-card:hover .media-card-fallback,
-html.no-focus-visible .media-card:focus .media-card-fallback,
-html.no-focus-visible .move-card:hover .move-card-art,
-html.no-focus-visible .move-card:focus .move-card-art,
-html.no-focus-visible .media-card-gradient,
-html.no-focus-visible .media-card-badge,
 html.no-focus-visible .media-card-remove {
   transform: none !important;
   transition: none !important;
@@ -747,155 +551,15 @@ html.no-focus-visible .media-card-remove {
   -webkit-backface-visibility: visible !important;
 }
 
-html.no-focus-visible .pill-arrow-icon,
-html.no-focus-visible .page-nav-icon,
-html.no-focus-visible .clear-history-btn-inner,
-html.no-focus-visible .sync-btn-inner,
-html.no-focus-visible .search-clear-inner,
-html.no-focus-visible .search-copy-btn-inner,
-html.no-focus-visible .media-card-remove-icon,
-html.no-focus-visible .player-action-btn-inner,
-html.no-focus-visible .server-pill-inner,
-html.no-focus-visible .server-nav-icon,
-html.no-focus-visible .episodes-trigger-inner,
-html.no-focus-visible .popover-icon-inner,
-html.no-focus-visible .season-btn-inner,
-html.no-focus-visible .episode-btn-inner,
-html.no-focus-visible .manual-search-submit-inner,
-html.no-focus-visible .manual-match-inner,
-html.no-focus-visible .sync-modal-close-icon,
-html.no-focus-visible .sync-action-btn-inner {
-  will-change: auto !important;
-  backface-visibility: visible !important;
-  -webkit-backface-visibility: visible !important;
-}
-
-html.no-focus-visible .media-card:hover .media-card-poster {
-  border-color: rgba(255, 255, 255, 0.55);
-}
-
-html.no-focus-visible .pill-arrow-btn:focus,
-html.no-focus-visible .page-nav-btn:focus,
-html.no-focus-visible .search-clear-btn:focus,
-html.no-focus-visible .back-btn:focus,
-html.no-focus-visible .server-pill:focus,
-html.no-focus-visible .server-nav-btn:focus,
-html.no-focus-visible .resume-pill:focus,
-html.no-focus-visible .episodes-popover-action:focus,
-html.no-focus-visible .episodes-popover-close:focus,
-html.no-focus-visible .season-btn:focus,
-html.no-focus-visible .episode-btn:focus {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .page-nav-btn:not(:disabled):focus .page-nav-icon,
-html.no-focus-visible .pill-arrow-btn:not(:disabled):focus .pill-arrow-icon,
-html.no-focus-visible .server-nav-btn:not(:disabled):focus .server-nav-icon {
-  transform: scale(1.25);
-}
-
-html.no-focus-visible .clear-history-btn:focus {
-  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.85);
-}
-
-html.no-focus-visible .sync-btn:focus,
-html.no-focus-visible .sync-modal-close:focus,
-html.no-focus-visible .sync-stop-btn:focus,
-html.no-focus-visible .sync-choice-btn:focus,
-html.no-focus-visible .move-action-btn--secondary:focus {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .move-action-btn--primary:focus {
-  box-shadow: 0 0 0 2px var(--surface-page), 0 0 0 4px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .sync-modal-close:focus .sync-modal-close-icon,
-html.no-focus-visible .episodes-popover-action:focus .popover-icon-inner,
-html.no-focus-visible .episodes-popover-close:focus .popover-icon-inner {
-  transform: scale(1.2);
-}
-
-html.no-focus-visible .sync-stop-btn:focus .sync-action-btn-inner,
-html.no-focus-visible .sync-choice-btn:focus .sync-action-btn-inner,
-html.no-focus-visible .move-action-btn:focus .sync-action-btn-inner,
-html.no-focus-visible .sync-btn:focus .sync-btn-inner,
-html.no-focus-visible .clear-history-btn:focus .clear-history-btn-inner {
-  transform: scale(1.06);
-}
-
 html.no-focus-visible .media-card-remove:focus {
   opacity: 1;
-}
-
-html.no-focus-visible .watch-later-btn:focus,
-html.no-focus-visible .imdb-btn:focus,
-html.no-focus-visible .douban-btn:focus {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .watch-later-btn.is-saved:focus,
-html.no-focus-visible .imdb-btn:focus,
-html.no-focus-visible .douban-btn:focus {
-  box-shadow: 0 0 0 2px #000000, 0 0 0 4px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .pctrl-btn:focus,
-html.no-focus-visible .pctrl-center-play:focus,
-html.no-focus-visible .pctrl-speed-pill:focus {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
 }
 
 html.no-focus-visible .pctrl-btn.is-active:focus {
   box-shadow: 0 0 0 2px #000000, 0 0 0 4px rgba(255, 255, 255, 0.85);
 }
 
-html.no-focus-visible .pctrl-progress:focus .pctrl-progress-track {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .watch-later-btn:focus .player-action-btn-inner,
-html.no-focus-visible .imdb-btn:focus .player-action-btn-inner,
-html.no-focus-visible .douban-btn:focus .player-action-btn-inner {
-  transform: scale(1.07);
-}
-
-html.no-focus-visible .manual-search-submit:focus {
-  box-shadow: 0 0 0 2px var(--surface-page), 0 0 0 4px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .manual-search-submit:focus .manual-search-submit-inner {
-  transform: scale(1.06);
-}
-
-html.no-focus-visible .manual-match-item:focus {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .manual-match-item:focus .manual-match-inner {
-  transform: scale(1.03);
-}
-
-html.no-focus-visible .server-pill:focus .server-pill-inner,
-html.no-focus-visible .resume-pill:focus .episodes-trigger-inner,
-html.no-focus-visible .episodes-trigger-btn:focus .episodes-trigger-inner {
-  transform: scale(1.06);
-}
-
-html.no-focus-visible .season-btn:focus .season-btn-inner,
-html.no-focus-visible .episode-btn:focus .episode-btn-inner {
-  transform: scale(1.08);
-}
-
-html.no-focus-visible .episodes-trigger-btn:focus,
-html.no-focus-visible .server-pill.is-selected:focus {
-  box-shadow: 0 0 0 2px #000000, 0 0 0 4px rgba(255, 255, 255, 0.85);
-}
-
-html.no-focus-visible .episodes-popover-action.is-active:focus,
-html.no-focus-visible .season-btn.is-active:focus,
-html.no-focus-visible .episode-btn.is-active:focus,
-html.no-focus-visible .manual-search-submit:focus {
+html.no-focus-visible .episodes-popover-action.is-active:focus, html.no-focus-visible .season-btn.is-active:focus, html.no-focus-visible .episode-btn.is-active:focus {
   box-shadow: 0 0 0 2px var(--surface-page), 0 0 0 4px rgba(255, 255, 255, 0.85);
 }
 
@@ -956,13 +620,6 @@ html.ios-standalone .modal-backdrop {
 
 /* Optical vertical centering for Latin cap-height labels inside pill buttons
    (scoped away from CJK labels and overflow-clipped ellipsis labels like .season-btn-inner) */
-@supports (text-box-trim: trim-both) {
-  html[lang="en"] .pill-btn-label,
-  .pill-track--year .pill-btn-label {
-    text-box-trim: trim-both;
-    text-box-edge: cap alphabetic;
-  }
-}
 
 /* =========================================================
    Chromium 56 / Tizen 4.0 Flexbox Fallbacks

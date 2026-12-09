@@ -108,12 +108,11 @@ export const localApi = {
     );
   },
   listVideos(
-    params: { q?: string; dir?: string; page?: number; pageSize?: number },
+    params: { q?: string; page?: number; pageSize?: number },
     signal?: AbortSignal
   ): Promise<LocalVideoListResponse> {
     const search = new URLSearchParams();
     if (params.q) search.set("q", params.q);
-    if (params.dir) search.set("dir", params.dir);
     search.set("page", String(params.page || 0));
     search.set("pageSize", String(params.pageSize || 24));
     return readJson<LocalVideoListResponse>(`/api/local/videos?${search}`, {

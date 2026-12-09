@@ -1,8 +1,4 @@
-import { mountLocalBrowse } from "./LocalBrowse";
-
-export interface ViewCleanup {
-  destroy: () => void;
-}
+import { mountLocalBrowse, type ViewCleanup } from "./LocalBrowse";
 
 /** Home page now shows videos stored on this computer. */
 export function mount(container: HTMLElement): ViewCleanup {
