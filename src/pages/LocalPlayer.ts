@@ -42,7 +42,7 @@ export function mountLocalPlayer(
   backBtn.type = "button";
   backBtn.className = "local-back-btn";
   backBtn.innerHTML = `${icons.arrowLeft("local-icon-svg")}<span>返回</span>`;
-  backBtn.addEventListener("click", () => navigate("/"), { signal });
+  backBtn.addEventListener("click", () => goBack(), { signal });
 
   const titleBox = document.createElement("div");
   titleBox.className = "local-player-title-box";
@@ -229,11 +229,28 @@ export function mountLocalPlayer(
     metaLine.textContent = parts.length > 0 ? parts.join(" · ") : "文件信息不可用";
   }
 
+  /**
+   * Leaves the player without stacking a second history entry: when the list is
+   * already behind us, go back to it (returning to `/search?q=…` intact); a
+   * deep-linked player has nothing behind it, so opening the list is the only
+   * way out that does not dump the viewer out of the app.
+   */
+  function goBack() {
+    const idx = Number(window.history.state?.idx);
+    if (Number.isFinite(idx) && idx > 0) {
+      window.history.back();
+      return;
+    }
+    navigate("/");
+  }
+
   function goToEpisode(delta: number) {
     const target = siblings[currentIndex + delta];
     if (!target) return;
     saveCurrentProgress();
-    navigate(localPlayerUrl(target));
+    // Replace, not push: hopping through a whole season must still be a single
+    // history entry, so "back" returns to the list instead of episode N-1.
+    navigate(localPlayerUrl(target), { replace: true });
   }
 
   const episodesList = drawer.querySelector<HTMLOListElement>(".local-episodes-list");
@@ -258,7 +275,7 @@ export function mountLocalPlayer(
           closeDrawer();
           if (index === currentIndex) return;
           saveCurrentProgress();
-          navigate(localPlayerUrl(path));
+          navigate(localPlayerUrl(path), { replace: true });
         },
         { signal }
       );
@@ -439,7 +456,7 @@ export function mountLocalPlayer(
           closeDrawer();
           return true;
         }
-        navigate("/");
+        goBack();
         return true;
       }
       const target = e.target as HTMLElement | null;

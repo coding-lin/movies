@@ -43,7 +43,7 @@ export function localPlayerUrl(relPath: string): string {
 export function localVideoThumbUrl(relPath: string): string {
   // Keep the cache-buster in sync with the server's thumbnail cache version.
   // Actual invalidation is handled by ETag revalidation on the server.
-  return `/api/local/thumb?path=${encodeURIComponent(relPath)}&v=3`;
+  return `/api/local/thumb?path=${encodeURIComponent(relPath)}&v=4`;
 }
 
 export function decodeLocalPlayerPath(encoded: string): string {

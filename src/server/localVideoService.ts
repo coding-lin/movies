@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -59,6 +59,12 @@ const MAX_ACTIVE_STREAMS = 8;
 const TRANSCODE_CONCURRENCY = 2;
 const TRANSCODE_TIMEOUT_MS = 15 * 60 * 1000;
 const TRANSCODE_KEEP_PER_FILE = 3;
+/**
+ * How long a conversion survives with nobody waiting for it. A browser that
+ * drops the request and retries (a seek, a reload) claims the same job again
+ * within this window, so a kill is only scheduled once it stays abandoned.
+ */
+const TRANSCODE_ABORT_GRACE_MS = 10_000;
 const MEDIA_INFO_TIMEOUT_MS = 10_000;
 const MEDIA_INFO_CONCURRENCY = 2;
 const MAX_SCAN_DEPTH = 8;
@@ -112,7 +118,7 @@ const mediaInfoInflight = new Map<string, Promise<LocalMediaInfo>>();
 let mediaInfoActive = 0;
 const mediaInfoWaiters: Array<() => void> = [];
 let activeStreams = 0;
-const transcodeInflight = new Map<string, Promise<string>>();
+const transcodeInflight = new Map<string, TranscodeJob>();
 let transcodeActive = 0;
 const transcodeWaiters: Array<() => void> = [];
 
@@ -819,12 +825,6 @@ export function parseRangeHeader(
   return { kind: "partial", start, end };
 }
 
-/**
- * Converts a file the browser cannot decode into an H.264/AAC MP4, cached by
- * path + size + mtime so a replaced file gets a fresh version. The output is a
- * complete fast-start MP4 (rather than a piped fragmented stream) because that
- * keeps byte-range seeking working through the regular stream endpoint.
- */
 /** Pure path derivation for a file's transcoded version; starts no work. */
 function transcodeCachePath(abs: string, stat: fs.Stats) {
   const version = crypto
@@ -837,22 +837,48 @@ function transcodeCachePath(abs: string, stat: fs.Stats) {
   return { version, dir, out: path.join(dir, `${version}.mp4`) };
 }
 
-async function ensureTranscoded(abs: string, stat: fs.Stats): Promise<string> {
-  const { version, dir, out } = transcodeCachePath(abs, stat);
+/**
+ * A conversion in progress. One ffmpeg process is shared by every request for
+ * the same output, and all of them are reference-counted: the process must
+ * outlive any single caller (two viewers of the same episode share it) but may
+ * not survive all of them, since a conversion can hold a slot for 15 minutes.
+ */
+interface TranscodeJob {
+  promise: Promise<string>;
+  /** Callers currently awaiting this job; the last one out schedules the kill. */
+  waiters: number;
+  settled: boolean;
+  cancelled: boolean;
+  /** Pending deferred kill, cleared when a caller comes back. */
+  killTimer: ReturnType<typeof setTimeout> | null;
+  abort: () => void;
+}
+
+function startTranscodeJob(
+  abs: string,
+  dir: string,
+  out: string,
+  version: string
+): TranscodeJob {
   const tmp = path.join(dir, `${version}.tmp-${process.pid}-${Date.now()}.mp4`);
+  let child: ChildProcess | null = null;
+  const job: TranscodeJob = {
+    promise: Promise.resolve(""),
+    waiters: 0,
+    settled: false,
+    cancelled: false,
+    killTimer: null,
+    abort() {
+      job.cancelled = true;
+      child?.kill();
+    },
+  };
 
-  try {
-    const cached = await fsp.stat(out);
-    if (cached.isFile() && cached.size > 0) return out;
-  } catch {
-    // No cache yet.
-  }
-  const inflight = transcodeInflight.get(out);
-  if (inflight) return inflight;
-
-  const job = (async () => {
+  job.promise = (async () => {
     const release = await acquireTranscodeSlot();
     try {
+      // Everything may have walked away while this job waited for a slot.
+      if (job.cancelled) throw new Error("转码已取消");
       await fsp.mkdir(dir, { recursive: true });
       await new Promise<void>((resolve, reject) => {
         let stderr = "";
@@ -865,7 +891,9 @@ async function ensureTranscoded(abs: string, stat: fs.Stats): Promise<string> {
           if (err) reject(err);
           else resolve();
         };
-        const child = spawn(
+        // Kept in `proc` so the promise body always sees a non-null child, while
+        // the outer `child` handle stays available to abort from another request.
+        const proc = spawn(
           ffmpegBinary(),
           [
             "-y",
@@ -900,15 +928,16 @@ async function ensureTranscoded(abs: string, stat: fs.Stats): Promise<string> {
           ],
           { stdio: ["ignore", "ignore", "pipe"], windowsHide: true }
         );
+        child = proc;
         timer = setTimeout(() => {
-          child.kill();
+          proc.kill();
           finish(new Error("转码超时"));
         }, TRANSCODE_TIMEOUT_MS);
-        child.stderr?.on("data", (chunk: Buffer) => {
+        proc.stderr?.on("data", (chunk: Buffer) => {
           stderr += String(chunk);
         });
-        child.on("error", (err) => finish(err));
-        child.on("close", (code) => {
+        proc.on("error", (err) => finish(err));
+        proc.on("close", (code) => {
           finish(
             code === 0
               ? undefined
@@ -938,12 +967,74 @@ async function ensureTranscoded(abs: string, stat: fs.Stats): Promise<string> {
       release();
       await fsp.rm(tmp, { force: true }).catch(() => {});
     }
-  })();
-  transcodeInflight.set(out, job);
+  })().finally(() => {
+    job.settled = true;
+    if (job.killTimer) {
+      clearTimeout(job.killTimer);
+      job.killTimer = null;
+    }
+    if (transcodeInflight.get(out) === job) transcodeInflight.delete(out);
+  });
+  // Everyone may have disconnected before the conversion ended; that rejection
+  // is expected, and must not surface as an unhandled one.
+  job.promise.catch(() => {});
+  return job;
+}
+
+/**
+ * Converts a file the browser cannot decode into an H.264/AAC MP4, cached by
+ * path + size + mtime so a replaced file gets a fresh version. The output is a
+ * complete fast-start MP4 (rather than a piped fragmented stream) because that
+ * keeps byte-range seeking working through the regular stream endpoint.
+ *
+ * Aborting `signal` only detaches this caller: the conversion keeps running
+ * while anyone else is still waiting for it, and is killed once the last
+ * interested request has gone away.
+ */
+async function ensureTranscoded(
+  abs: string,
+  stat: fs.Stats,
+  signal?: AbortSignal
+): Promise<string> {
+  const { version, dir, out } = transcodeCachePath(abs, stat);
   try {
-    return await job;
+    const cached = await fsp.stat(out);
+    if (cached.isFile() && cached.size > 0) return out;
+  } catch {
+    // No cache yet.
+  }
+  if (signal?.aborted) throw new Error("转码已取消");
+
+  let job = transcodeInflight.get(out);
+  if (!job) {
+    job = startTranscodeJob(abs, dir, out, version);
+    transcodeInflight.set(out, job);
+  }
+  const current = job;
+  current.waiters += 1;
+  // Somebody came back before the grace window elapsed: cancel the kill.
+  if (current.killTimer) {
+    clearTimeout(current.killTimer);
+    current.killTimer = null;
+  }
+
+  let left = false;
+  const leave = () => {
+    if (left) return;
+    left = true;
+    current.waiters -= 1;
+    if (current.waiters > 0 || current.settled) return;
+    current.killTimer = setTimeout(() => {
+      current.killTimer = null;
+      if (current.waiters <= 0 && !current.settled) current.abort();
+    }, TRANSCODE_ABORT_GRACE_MS);
+  };
+  signal?.addEventListener("abort", leave, { once: true });
+  try {
+    return await current.promise;
   } finally {
-    transcodeInflight.delete(out);
+    signal?.removeEventListener("abort", leave);
+    leave();
   }
 }
 
@@ -965,7 +1056,8 @@ async function resolveStreamTarget(
   abs: string,
   stat: fs.Stats,
   transcode: boolean,
-  allowTranscode = true
+  allowTranscode = true,
+  signal?: AbortSignal
 ): Promise<StreamTarget> {
   if (!transcode) return { abs, stat, contentType: getLocalVideoContentType(relPath) };
   const info = await getLocalMediaInfo(relPath);
@@ -984,7 +1076,7 @@ async function resolveStreamTarget(
     }
     return { abs, stat, contentType: getLocalVideoContentType(relPath) };
   }
-  const out = await ensureTranscoded(abs, stat);
+  const out = await ensureTranscoded(abs, stat, signal);
   const transcodedStat = await fsp.stat(out);
   return { abs: out, stat: transcodedStat, contentType: "video/mp4" };
 }
@@ -998,7 +1090,14 @@ function failStream(res: Response, err: unknown): void {
   res.status(500).json({ error: `无法准备视频流：${detail}` });
 }
 
-/** HEAD response with the same validators as the stream endpoint. */
+/**
+ * HEAD response with the same validators as the stream endpoint.
+ *
+ * No stream slot is taken: a HEAD opens no file descriptor, and the ffprobe it
+ * may trigger is already capped by MEDIA_INFO_CONCURRENCY. Holding one of the
+ * eight slots while that probe runs only made a burst of HEADs look like eight
+ * players to everyone else.
+ */
 export async function headLocalVideo(
   req: Request,
   res: Response,
@@ -1018,11 +1117,6 @@ export async function headLocalVideo(
     res.status(404).end();
     return;
   }
-  const release = acquireStreamSlot();
-  if (!release) {
-    res.status(503).end();
-    return;
-  }
   try {
     const target = await resolveStreamTarget(relPath, abs, stat, transcode, false);
     const { etag, lastModified } = mediaValidators(target.stat.size, target.stat.mtimeMs);
@@ -1039,12 +1133,18 @@ export async function headLocalVideo(
     res.status(200).end();
   } catch (err) {
     failStream(res, err);
-  } finally {
-    release();
   }
 }
 
-/** Streams a local video file with byte-range support for browser seeking. */
+/**
+ * Streams a local video file with byte-range support for browser seeking.
+ *
+ * A stream slot is only taken once bytes are about to flow. Preparing a missing
+ * H.264 conversion can take minutes, so holding one of the eight slots during
+ * that wait made a few abandoned player tabs look like a busy server; the same
+ * disconnect now also cancels the conversion instead of letting ffmpeg run out
+ * the rest of its 15-minute budget on a page nobody is watching.
+ */
 export async function serveLocalVideo(
   req: Request,
   res: Response,
@@ -1066,6 +1166,34 @@ export async function serveLocalVideo(
     return;
   }
 
+  // A tab that closed, a seek that replaced the request, a page navigation:
+  // all of them end the response without ending the request handler, and none
+  // of them should leave a conversion running behind them.
+  const ac = new AbortController();
+  res.on("close", () => {
+    // `close` also fires after a normal finish, where the work is already done.
+    if (!res.writableEnded) ac.abort();
+  });
+
+  let target: StreamTarget;
+  try {
+    target = await resolveStreamTarget(relPath, abs, stat, transcode, true, ac.signal);
+  } catch (err) {
+    if (ac.signal.aborted) {
+      res.destroy();
+      return;
+    }
+    failStream(res, err);
+    return;
+  }
+
+  // A conversion that another viewer kept alive can still resolve after this
+  // request went away; the response is gone, so stop before touching it.
+  if (ac.signal.aborted) {
+    res.destroy();
+    return;
+  }
+
   const release = acquireStreamSlot();
   if (!release) {
     res.status(503).json({ error: "同时播放的视频太多，请稍后再试" });
@@ -1074,7 +1202,6 @@ export async function serveLocalVideo(
 
   let handedOff = false;
   try {
-    const target = await resolveStreamTarget(relPath, abs, stat, transcode);
     const size = target.stat.size;
     const { etag, lastModified } = mediaValidators(size, target.stat.mtimeMs);
     res.setHeader("Content-Type", target.contentType);
@@ -1206,16 +1333,20 @@ function warnThumbFailureOnce(reason: string): void {
   console.warn(`[thumb] 抽帧失败（后续同类失败不再提示）：${reason}`);
 }
 
-/** Extracts one frame with ffmpeg and caches it by file identity (path + mtime + size). */
+/**
+ * Extracts one frame with ffmpeg and caches it by file identity. The key uses
+ * the resolved absolute path, not the library-relative one: switching the video
+ * directory can put a completely different file at the same relative path, and
+ * it must not inherit the old poster. Same identity as the media-info cache.
+ */
 async function generateThumbnail(
   abs: string,
-  relPath: string,
   mtimeMs: number,
   size: number
 ): Promise<string | null> {
   const key = crypto
     .createHash("sha256")
-    .update(`thumb-v3|${relPath}|${mtimeMs}|${size}`)
+    .update(`thumb-v4|${abs}|${mtimeMs}|${size}`)
     .digest("hex");
   const target = path.join(THUMB_DIR, `${key}.jpg`);
   if (exists(target)) return target;
@@ -1370,7 +1501,7 @@ export async function serveLocalThumbnail(
     return;
   }
 
-  // Thumbnail URLs are stable (`?v=3`), so an immutable day-long cache would
+  // Thumbnail URLs are stable (`?v=4`), so an immutable day-long cache would
   // keep showing the old frame after a video is replaced in place. Validators
   // come from the source video's size+mtime — the same identity used by the
   // thumbnail cache key — and are checked *before* any frame extraction.
@@ -1383,7 +1514,7 @@ export async function serveLocalThumbnail(
     return;
   }
 
-  const thumb = await generateThumbnail(abs, relPath, mtimeMs, size);
+  const thumb = await generateThumbnail(abs, mtimeMs, size);
   if (!thumb) {
     res.status(404).end();
     return;

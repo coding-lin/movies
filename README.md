@@ -22,7 +22,7 @@
 - ffmpeg / ffprobe：用于生成缩略图和读取媒体信息，可选但推荐
   - 不在 `PATH` 中时，可通过环境变量指定：`FFMPEG_PATH`、`FFPROBE_PATH`
   - Windows PowerShell 示例：`$env:FFMPEG_PATH = "D:\ytdlp\ffmpeg.exe"`
-- 浏览器：推荐 Chrome / Edge。MP4（H.264 + AAC）兼容性最好；MKV / AVI 中的 H.265、AC3、DTS 等编码能否播放取决于浏览器解码能力，当前版本不包含转码功能
+- 浏览器：推荐 Chrome / Edge。MP4（H.264 + AAC）兼容性最好；MKV / AVI 中的 H.265、AC3、DTS 等编码能否播放取决于浏览器解码能力，无法解码的编码由服务端按需转码（见下）
 
 ## 快速开始
 
@@ -42,6 +42,8 @@ npm start
 
 `npm start` 直接按生产方式运行（不加载 Vite 中间件）；只有 `npm run dev` 才走开发模式。
 
+构建产物分两处：`dist/` 是前端静态文件（由服务端对外提供），`dist-server/` 是服务端 bundle（不通过 HTTP 暴露，`.cjs`/`.map` 一律 404）。`npm run clean` 会同时清掉两者。
+
 默认端口 3000，可用 `PORT` 覆盖（如 `PORT=3001 npm start`）。端口被占用时启动会直接报错并提示如何换端口或结束旧进程，不会抛一串裸堆栈。
 
 没有 `preview` 脚本：`vite preview` 只服务 `dist`，`/api/*` 会全部 404，用 `npm start` 才是完整服务。
@@ -59,7 +61,7 @@ npm run build:server && npm run start:lan   # 生产模式
 
 配对链接带一次性令牌，首次打开后写入 `HttpOnly` Cookie，30 天内无需重复扫码；本机地址访问不需要令牌。令牌保存在 `.local/lan-token`，重启服务后旧二维码仍然有效，删除该文件可让旧扫码链接立即失效。若手机打不开，请检查 Windows 防火墙是否允许 Node.js 通过专用网络。
 
-不兼容浏览器解码的视频（如 MPEG-4 Part 2）仍会由服务端按需转成 H.264 后播放，首次打开需要等待转码完成。
+不兼容浏览器解码的视频（如 MPEG-4 Part 2）仍会由服务端按需转成 H.264 后播放，首次打开需要等待转码完成。转码在后台进行且同时最多两个：中途关掉页面或切集会让会话脱离，10 秒内没有新的请求接手就终止转码并删除临时文件；已经转好并缓存的文件不受影响。
 
 ## 测试
 

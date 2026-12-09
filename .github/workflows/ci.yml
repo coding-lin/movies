@@ -37,5 +37,7 @@ jobs:
       - name: Assert build output
         run: |
           test -f dist/index.html
-          test -f dist/server.cjs
+          test -f dist-server/server.cjs
           test -f "$(ls dist/assets/index-*.js | head -1)"
+          # The server bundle must never sit inside the directory express serves.
+          test ! -f dist/server.cjs

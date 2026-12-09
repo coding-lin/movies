@@ -256,6 +256,13 @@ async function startServer() {
     void serveLocalThumbnail(req, res, relPath);
   });
 
+  // Must run before both branches below: in dev the Vite middleware, in
+  // production the SPA fallback, would otherwise answer a typo'd endpoint with
+  // 200 + the app shell, and the client would fail on "<" instead of "404".
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "接口不存在" });
+  });
+
   if (isDev) {
     // Imported lazily so a production install never needs vite on disk.
     const { createServer: createViteServer } = await import("vite");
@@ -272,6 +279,16 @@ async function startServer() {
     // forever; everything else keeps the default revalidating behaviour because
     // index.html must pick up a new hashed name after every build.
     const assetDir = path.join(distPath, "assets") + path.sep;
+    // The server bundle is built into dist-server/ precisely so it never lands
+    // here, but a stale build or a manual `esbuild --outfile=dist/...` must not
+    // be downloadable either: the app shell has no business serving code.
+    app.use((req, res, next) => {
+      if (/\.(?:cjs|mjs|map)$/i.test(req.path)) {
+        res.status(404).end();
+        return;
+      }
+      next();
+    });
     app.use(
       express.static(distPath, {
         setHeaders(res, filePath) {
